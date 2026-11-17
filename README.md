@@ -1,5 +1,7 @@
 # Telegram MCP
 
+[![CI](https://github.com/architawr/telegram-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/architawr/telegram-mcp/actions/workflows/ci.yml)
+
 [Русская версия](README.ru.md)
 
 A local [Model Context Protocol](https://modelcontextprotocol.io) server that
@@ -9,7 +11,7 @@ buttons, waiting for replies, managing folders and mute, checking phone numbers
 and running consent-based campaigns.
 
 It is an MTProto *user* client (built on [mtcute](https://mtcute.dev)), not a
-Bot API bot. It runs on your Mac, talks to Telegram and nothing else, and is
+Bot API bot. It runs locally on your computer, talks to Telegram and nothing else, and is
 built around one idea: **the agent acts with your authority, so the runtime
 enforces the boundaries** — a pinned account, a stop list, pacing, daily caps,
 hard stops on `FLOOD_WAIT`, and an append-only journal of every action.
@@ -19,7 +21,15 @@ hard stops on `FLOOD_WAIT`, and an append-only journal of every action.
 > accounts restricted or banned. The session file is a full key to your
 > account — protect it like a password.
 
-Platform: macOS on Apple Silicon. Runtime: [Bun](https://bun.sh) 1.3.14.
+## Platform support
+
+| Platform | Status |
+|---|---|
+| macOS, Apple Silicon | **Supported and tested** end-to-end on a MacBook Air 13″ (2025, Apple M4, 24 GB), macOS 26.5 |
+| Windows 10/11, x64 | **Supported, not tested on real hardware.** Unit tests and the build run in CI on `windows-latest`; the installer, the scheduled-task daemon and a live Telegram session have not been tried yet. Reports welcome |
+| Linux | Not packaged: no installer or service unit yet |
+
+Runtime: [Bun](https://bun.sh) 1.3.14.
 
 ## Tools
 
@@ -65,8 +75,8 @@ authorization; the tool call is the act. What the runtime guarantees instead:
 - **No other egress.** Proxy variables are cleared and `PATH` is pinned by the
   launcher; tests fail if any module imports an HTTP or network client.
 
-See [DESIGN.md](DESIGN.md) (Russian) for the reasoning and
-[AUTHORIZATION.md](AUTHORIZATION.md) for the authorization contract.
+See [docs/design.ru.md](docs/design.ru.md) (Russian) for the reasoning and
+[docs/authorization.md](docs/authorization.md) for the authorization contract.
 
 ## Architecture
 
@@ -76,15 +86,20 @@ agent session ─┼─ launcher.sh (stdio proxy) ──unix socket──► dae
 agent session ─┘                                             (launchd)
 ```
 
-- **One daemon per account**, run by launchd (`local.telegram-mcp`). It owns the
+- **One daemon per account**, run by launchd (`local.telegram-mcp`) on macOS or
+  a per-user scheduled task (`TelegramMCP`) on Windows. It owns the
   session file and its singleton lock, the single Telegram connection, the
   policy layer, pacing and the journal. It starts at login and is restarted if
   it exits.
-- **Every agent session** runs `launcher.sh`, a thin stdio proxy into the
-  daemon's socket `session/telegram-mcp.sock`. The proxy reads no secrets and
-  never opens the session, so any number of sessions can use Telegram at once.
-- The socket is `0600` inside the `0700` session directory: only your macOS
-  user can connect — the same user that can read the session file anyway.
+- **Every agent session** runs a thin stdio proxy (`launcher.sh` on macOS,
+  `telegram-mcp.exe --connect` on Windows) into the daemon. The proxy reads no
+  secrets and never opens the session, so any number of sessions can use
+  Telegram at once.
+- On macOS the daemon listens on `session/telegram-mcp.sock`, mode `0600`
+  inside the `0700` session directory: only your user can connect — the same
+  user that can read the session file anyway. On Windows it is a named pipe
+  `\\.\pipe\telegram-mcp-<hash>`, and the installation directory is
+  restricted to your user and SYSTEM.
 - The socket is up before Telegram connects, so tools are always listed; while
   the daemon is connecting or waiting out a `FLOOD_WAIT`, a tool call returns
   the reason and the next retry time.
@@ -92,7 +107,7 @@ agent session ─┘                                             (launchd)
   replays the MCP handshake. A request in flight at that moment gets an
   explicit "outcome unknown" error and is not retried.
 
-## Setup
+## Setup on macOS
 
 ### 1. Get Telegram API credentials
 
@@ -166,9 +181,39 @@ claude mcp get telegram           # Claude Code
 Then ask the agent to call `telegram_authorization_status`: it must report
 `ownerAuthorized: true` and your user ID.
 
+## Setup on Windows
+
+> Not tested on real hardware yet — see [Platform support](#platform-support).
+
+Requires [Bun](https://bun.sh) 1.3.14 and PowerShell. Get the API credentials
+as in step 1 above, then:
+
+```powershell
+git clone https://github.com/architawr/telegram-mcp.git
+cd telegram-mcp
+bun install --frozen-lockfile --ignore-scripts
+bun run build:windows                       # dist\telegram-mcp.exe
+
+$App = "$env:LOCALAPPDATA\TelegramMCP"
+New-Item -ItemType Directory -Force "$App\secrets" | Out-Null
+Set-Content -NoNewline "$App\secrets\api_id"   'YOUR_API_ID'
+Set-Content -NoNewline "$App\secrets\api_hash" 'YOUR_API_HASH'
+Copy-Item config.example.json "$App\config.json"   # then set ownerId
+
+.\dist\telegram-mcp.exe --login --config "$App\config.json"
+powershell -ExecutionPolicy Bypass -File .\install.ps1   # -Target claude-code | claude | all
+```
+
+`install.ps1` copies the binary to `%LOCALAPPDATA%\TelegramMCP\bin`, restricts
+the directory to your user, registers the scheduled task `TelegramMCP`
+(started at logon, restarted on failure), and registers the server with
+Claude Code (`claude mcp add --scope user`) and/or Claude Desktop
+(`%APPDATA%\Claude\claude_desktop_config.json`). Codex is not wired up on
+Windows yet. The daemon log is `%LOCALAPPDATA%\TelegramMCP\logs\daemon.log`.
+
 ## Configuration
 
-`config.json` lives next to the launcher. Relative paths are resolved against
+`config.json` lives in the installation directory. Relative paths are resolved against
 its directory, so the whole installation can be moved to another Mac.
 
 ```json
@@ -198,13 +243,15 @@ its directory, so the whole installation can be moved to another Mac.
 
 ## Operating
 
-| Task | Command |
-|---|---|
-| Restart the daemon (also clears an ambiguous-send stop) | `launchctl kickstart -k gui/$(id -u)/local.telegram-mcp` |
-| Stop it | `launchctl bootout gui/$(id -u)/local.telegram-mcp` |
-| Logs | `~/Library/Application Support/TelegramMCP/logs/daemon.log` |
-| Update | `git pull && scripts/build-release.sh && ./install.sh` — agent sessions reconnect on their own |
-| Add to the stop list | edit `stopList` in `config.json`, then restart the daemon |
+| Task | macOS | Windows |
+|---|---|---|
+| Restart the daemon (also clears an ambiguous-send stop) | `launchctl kickstart -k gui/$(id -u)/local.telegram-mcp` | `schtasks /End /TN TelegramMCP` then `schtasks /Run /TN TelegramMCP` |
+| Stop it | `launchctl bootout gui/$(id -u)/local.telegram-mcp` | `schtasks /End /TN TelegramMCP` |
+| Logs | `~/Library/Application Support/TelegramMCP/logs/daemon.log` | `%LOCALAPPDATA%\TelegramMCP\logs\daemon.log` |
+| Update | `git pull && scripts/build-release.sh && ./install.sh` | `git pull`, `bun run build:windows`, `.\install.ps1` |
+
+Agent sessions reconnect on their own after a restart or an update. To add a
+chat to the stop list, edit `stopList` in `config.json` and restart the daemon.
 
 The legacy single-process mode (one process per agent session, exclusive lock)
 is still available as `launcher.sh --stdio`.
@@ -219,6 +266,10 @@ claude mcp remove telegram --scope user   # and/or remove it from Claude Desktop
 # need the session and the journal.
 ```
 
+On Windows: `Unregister-ScheduledTask -TaskName TelegramMCP`, remove the
+registration from Claude, then delete `%LOCALAPPDATA%\TelegramMCP` if you no
+longer need it.
+
 Consider also terminating the session in Telegram → Settings → Devices.
 
 ## Host notes
@@ -232,7 +283,7 @@ Consider also terminating the session in Telegram → Settings → Devices.
   project-scoped config in a dedicated trusted workspace
   (`TelegramMCP/workspace`), with MCP content excluded from Codex memories.
 - The installed workspace contains `AGENTS.md` and `CLAUDE.md` with operating
-  rules for agents; [PROMPT.md](PROMPT.md) is an example owner prompt (Russian).
+  rules for agents; [docs/prompt-example.ru.md](docs/prompt-example.ru.md) is an example owner prompt (Russian).
 
 ## Development
 
@@ -243,7 +294,8 @@ bun test
 bun run self-test
 ```
 
-Tests never reach Telegram: the client is faked. `scripts/live-smoke.ts` is a
+Tests never reach Telegram: the client is faked. CI runs them on macOS and
+Windows on every push. `scripts/live-smoke.ts` is a
 manual end-to-end check against an installed launcher.
 
 ## License

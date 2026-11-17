@@ -1,4 +1,4 @@
-import { IS_WINDOWS, posixTest } from './support/platform.js';
+import { IS_WINDOWS, posixTest, removeTemporary } from './support/platform.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,7 +23,7 @@ function socketAddress(directory: string, name = 's.sock'): string {
 
 function socketDirectory(): string {
   const directory = mkdtempSync(join(tmpdir(), 'tgd-'));
-  cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+  cleanups.push(() => removeTemporary(directory));
   return directory;
 }
 
@@ -176,7 +176,9 @@ describe('shared daemon', () => {
     expect(defaultRetryDelayMs(new Error('network'), 20, now)).toBe(300_000);
   });
 
-  test('a daemon restart does not drop the agent session', async () => {
+  // Re-listening on the same pipe name inside one process fails in Bun on
+  // Windows; a real daemon restart is a new process.
+  posixTest('a daemon restart does not drop the agent session', async () => {
     const socketPath = socketAddress(socketDirectory());
     const first = new TelegramDaemon({
       socketPath,

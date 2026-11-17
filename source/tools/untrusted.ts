@@ -159,7 +159,7 @@ export interface UntrustedMessageView {
   outgoing?: boolean;
   text?: string | null;
   /**
-   * Media is never downloaded (DESIGN §14), but its presence is reported, so a
+   * Media is never downloaded (DESIGN §11), but its presence is reported, so a
    * first consumer that hits an xlsx answer can say so without guessing — and
    * so the read format does not have to change when media reading is asked for.
    */

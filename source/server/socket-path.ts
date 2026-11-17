@@ -20,7 +20,7 @@ export function daemonSocketPath(sessionPath: string, windows: boolean = IS_WIND
     const digest = createHash('sha256').update(directory).digest('hex').slice(0, 16);
     return `\\\\.\\pipe\\telegram-mcp-${digest}`;
   }
-  return path.join(path.dirname(sessionPath), 'telegram-mcp.sock');
+  return path.posix.join(path.posix.dirname(sessionPath), 'telegram-mcp.sock');
 }
 
 export function isNamedPipe(socketPath: string): boolean {

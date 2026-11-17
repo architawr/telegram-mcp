@@ -1,3 +1,4 @@
+import { removeTemporary } from './support/platform.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +21,7 @@ const temporaryDirectories: string[] = [];
 
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
+    removeTemporary(directory);
   }
 });
 
@@ -1089,7 +1090,7 @@ test("this build has no tool that can widen an agent's own reach", () => {
   // The guard `direct outbound tools are not advertised` became once the tools
   // came back in stage 4. What it protects is unchanged: a destructive verb, a
   // way to write the stop list, or a confirmation argument pretending to be a
-  // gate must all be absent from the advertised surface (DESIGN §6.5, §14).
+  // gate must all be absent from the advertised surface (DESIGN §6.5, §11).
   const names = registerTools().map((tool) => tool.name);
   expect(names.filter((name) => /delete|remove|leave|logout|block|forward|edit|markRead|report|deactivate/i.test(name))).toEqual([]);
   expect(names.filter((name) => /suppress|stoplist|stop_list|unsuppress/i.test(name))).toEqual([]);
@@ -1212,7 +1213,7 @@ test('the renamed tools answer under their new names through the router', async 
   const parsed = JSON.parse(status.content[0]!.text);
   expect(parsed.expectedOwnerId).toBe('100200300');
   expect(parsed.campaignDatabaseIntegrity).toBe('ok');
-  // Secrets never appear in a tool response (DESIGN §11).
+  // Secrets never appear in a tool response (DESIGN §10).
   expect(status.content[0]!.text).not.toMatch(/apiHash|api_hash|session/i);
 
   const prepared = await manager.prepare({

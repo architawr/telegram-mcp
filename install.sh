@@ -25,7 +25,11 @@ LAUNCH_AGENT="$HOME/Library/LaunchAgents/$LAUNCHD_LABEL.plist"
 LAUNCHD_DOMAIN="gui/$(id -u)"
 WORKSPACE_DIR="$INSTALL_DIR/workspace"
 BINARY="$SOURCE_DIR/dist/telegram-mcp"
-LAUNCHER="$SOURCE_DIR/launcher.sh"
+LAUNCHER="$SOURCE_DIR/scripts/macos/launcher.sh"
+OPEN_WORKSPACE="$SOURCE_DIR/scripts/macos/open-workspace.command"
+DOC_AUTHORIZATION="$SOURCE_DIR/docs/authorization.md"
+DOC_PROMPT="$SOURCE_DIR/docs/prompt-example.ru.md"
+DOC_AGENTS="$SOURCE_DIR/docs/agents.md"
 STAGING_DIR=""
 
 # Which agent host the MCP server is registered with.
@@ -126,11 +130,11 @@ for required in \
   "$BINARY" \
   "$LAUNCHER" \
   "$SOURCE_DIR/README.md" \
-  "$SOURCE_DIR/AUTHORIZATION.md" \
-  "$SOURCE_DIR/PROMPT.md" \
-  "$SOURCE_DIR/WORKSPACE-AGENTS.md" \
+  "$DOC_AUTHORIZATION" \
+  "$DOC_PROMPT" \
+  "$DOC_AGENTS" \
   "$SOURCE_DIR/config.example.json" \
-  "$SOURCE_DIR/Open-Telegram-Campaign-Workspace.command" \
+  "$OPEN_WORKSPACE" \
   "$SOURCE_DIR/scripts/register-claude-code.sh" \
   "$SOURCE_DIR/dist/SHA256SUMS" \
   "$SOURCE_DIR/dist/SOURCE-SHA256SUMS"; do
@@ -157,11 +161,11 @@ verify_release_entry() {
 
 verify_release_entry telegram-mcp "$BINARY"
 verify_release_entry README.md "$SOURCE_DIR/README.md"
-verify_release_entry AUTHORIZATION.md "$SOURCE_DIR/AUTHORIZATION.md"
-verify_release_entry PROMPT.md "$SOURCE_DIR/PROMPT.md"
-verify_release_entry AGENTS.md "$SOURCE_DIR/WORKSPACE-AGENTS.md"
+verify_release_entry AUTHORIZATION.md "$DOC_AUTHORIZATION"
+verify_release_entry PROMPT.md "$DOC_PROMPT"
+verify_release_entry AGENTS.md "$DOC_AGENTS"
 verify_release_entry launcher.sh "$LAUNCHER"
-verify_release_entry Open-Telegram-Campaign-Workspace.command "$SOURCE_DIR/Open-Telegram-Campaign-Workspace.command"
+verify_release_entry Open-Telegram-Campaign-Workspace.command "$OPEN_WORKSPACE"
 
 codesign --verify --strict --verbose=2 "$BINARY"
 "$BINARY" --self-test >/dev/null
@@ -239,9 +243,12 @@ chmod 600 "$INSTALL_DIR/secrets/api_id" "$INSTALL_DIR/secrets/api_hash" "$INSTAL
 
 STAGING_DIR="$(mktemp -d "$INSTALL_DIR/releases/.staging.XXXXXX")"
 install -m 700 "$BINARY" "$STAGING_DIR/telegram-mcp"
-install -m 600 "$SOURCE_DIR/README.md" "$SOURCE_DIR/AUTHORIZATION.md" "$SOURCE_DIR/PROMPT.md" "$STAGING_DIR/"
-install -m 600 "$SOURCE_DIR/WORKSPACE-AGENTS.md" "$STAGING_DIR/AGENTS.md"
-install -m 700 "$LAUNCHER" "$SOURCE_DIR/Open-Telegram-Campaign-Workspace.command" "$STAGING_DIR/"
+install -m 600 "$SOURCE_DIR/README.md" "$STAGING_DIR/"
+install -m 600 "$DOC_AUTHORIZATION" "$STAGING_DIR/AUTHORIZATION.md"
+install -m 600 "$DOC_PROMPT" "$STAGING_DIR/PROMPT.md"
+install -m 600 "$DOC_AGENTS" "$STAGING_DIR/AGENTS.md"
+install -m 700 "$LAUNCHER" "$STAGING_DIR/launcher.sh"
+install -m 700 "$OPEN_WORKSPACE" "$STAGING_DIR/Open-Telegram-Campaign-Workspace.command"
 install -m 600 "$SOURCE_DIR/dist/SHA256SUMS" "$STAGING_DIR/SHA256SUMS"
 (cd "$STAGING_DIR" && shasum -a 256 -c SHA256SUMS)
 codesign --verify --strict --verbose=2 "$STAGING_DIR/telegram-mcp"

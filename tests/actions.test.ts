@@ -1,3 +1,4 @@
+import { removeTemporary, repoPath } from './support/platform.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -18,7 +19,7 @@ const temporaryDirectories: string[] = [];
 
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
+    removeTemporary(directory);
   }
 });
 
@@ -865,7 +866,7 @@ describe('wait_for_reply polls history instead of listening for updates', () => 
       const contents = readFileSync(file, 'utf8');
       const found = ['setupMessageListener', '@mtcute/dispatcher', 'Dispatcher', 'onNewMessage']
         .filter((needle) => contents.includes(needle));
-      if (found.length > 0) offenders[relative(PROJECT_DIRECTORY, file)] = found;
+      if (found.length > 0) offenders[repoPath(PROJECT_DIRECTORY, file)] = found;
     }
     expect(offenders).toEqual({});
 

@@ -1,4 +1,5 @@
-import { posixTest } from './support/platform.js';
+import { IS_WINDOWS, posixTest, removeTemporary } from './support/platform.js';
+import { daemonSocketPath } from '../source/server/socket-path.js';
 import { afterEach, expect, test } from 'bun:test';
 import {
   chmodSync,
@@ -25,7 +26,7 @@ const temporaryDirectories: string[] = [];
 afterEach(() => {
   while (temporaryDirectories.length > 0) {
     const directory = temporaryDirectories.pop()!;
-    rmSync(directory, { recursive: true, force: true });
+    removeTemporary(directory);
   }
 });
 
@@ -284,7 +285,7 @@ test('a malformed stop list entry is refused', () => {
 
 test('the configuration path variable is required', () => {
   expect(() => configPathFromEnvironment({})).toThrow('TELEGRAM_MCP_CONFIG must point to');
-  expect(configPathFromEnvironment({ TELEGRAM_MCP_CONFIG: '/tmp/config.json' })).toBe('/tmp/config.json');
+  expect(configPathFromEnvironment({ TELEGRAM_MCP_CONFIG: '/tmp/config.json' })).toBe(resolve('/tmp/config.json'));
 });
 
 test('--config on the command line wins over the environment variable', () => {
@@ -306,7 +307,7 @@ test('--print-paths reports the resolved installation paths to the launcher', ()
     `apiHashFile=${join(directory, 'secrets', 'api_hash')}\n` +
     `sessionPath=${join(directory, 'session', 'session')}\n` +
     `statePath=${join(directory, 'state')}\n` +
-    `socketPath=${join(directory, 'session', 'telegram-mcp.sock')}\n`,
+    `socketPath=${daemonSocketPath(join(directory, 'session', 'session'))}\n`,
   );
 });
 
@@ -352,7 +353,7 @@ test('the runtime environment is built from the configuration and never echoes s
   expect(summary.stopList).toEqual({ chatIds: ['-1001234567890'], usernames: ['spam_bot'] });
   // The state directory is created for a freshly copied installation, privately.
   expect(existsSync(join(directory, 'state'))).toBe(true);
-  expect(statSync(join(directory, 'state')).mode & 0o077).toBe(0);
+  if (!IS_WINDOWS) expect(statSync(join(directory, 'state')).mode & 0o077).toBe(0);
   expect(result.stdout).not.toContain(API_HASH);
   expect(result.stdout).not.toContain(API_ID);
 });
@@ -379,7 +380,7 @@ posixTest('launcher.sh drives the installation from config.json and knows no acc
   chmodSync(configPath, 0o644);
   chmodSync(join(directory, 'secrets', 'api_id'), 0o644);
   chmodSync(join(directory, 'session', 'session'), 0o644);
-  copyFileSync(join(PROJECT_DIRECTORY, 'launcher.sh'), join(directory, 'launcher.sh'));
+  copyFileSync(join(PROJECT_DIRECTORY, 'scripts', 'macos', 'launcher.sh'), join(directory, 'launcher.sh'));
   chmodSync(join(directory, 'launcher.sh'), 0o700);
 
   // Stands in for the compiled runtime: it answers --print-paths with the real
@@ -417,7 +418,7 @@ posixTest('launcher.sh drives the installation from config.json and knows no acc
   expect(existsSync(join(directory, 'state'))).toBe(true);
   expect(statSync(join(directory, 'state')).mode & 0o777).toBe(0o700);
 
-  const launcher = readFileSync(join(PROJECT_DIRECTORY, 'launcher.sh'), 'utf8');
+  const launcher = readFileSync(join(PROJECT_DIRECTORY, 'scripts', 'macos', 'launcher.sh'), 'utf8');
   expect(launcher).not.toContain('TELEGRAM_EXPECTED_USER_ID');
   expect(launcher).not.toMatch(/\d{6,}/);
 });
@@ -425,7 +426,7 @@ posixTest('launcher.sh drives the installation from config.json and knows no acc
 posixTest('launcher.sh without arguments is the per-session proxy and touches no secret', () => {
   const { directory, configPath } = authorizedInstallation();
   chmodSync(join(directory, 'secrets', 'api_id'), 0o644);
-  copyFileSync(join(PROJECT_DIRECTORY, 'launcher.sh'), join(directory, 'launcher.sh'));
+  copyFileSync(join(PROJECT_DIRECTORY, 'scripts', 'macos', 'launcher.sh'), join(directory, 'launcher.sh'));
   chmodSync(join(directory, 'launcher.sh'), 0o700);
   mkdirSync(join(directory, 'current'), { mode: 0o700 });
   const stub = join(directory, 'current', 'telegram-mcp');

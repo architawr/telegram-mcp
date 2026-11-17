@@ -1,3 +1,4 @@
+import { removeTemporary, repoPath } from './support/platform.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -19,7 +20,7 @@ const temporaryDirectories: string[] = [];
 
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
+    removeTemporary(directory);
   }
 });
 
@@ -633,7 +634,7 @@ describe('this build still cannot touch the owner address book', () => {
         const full = join(directory, entry);
         if (statSync(full).isDirectory()) walk(full);
         else if (entry.endsWith('.ts') && contactWrite.test(readFileSync(full, 'utf8'))) {
-          offenders.push(relative(PROJECT_DIRECTORY, full));
+          offenders.push(repoPath(PROJECT_DIRECTORY, full));
         }
       }
     };

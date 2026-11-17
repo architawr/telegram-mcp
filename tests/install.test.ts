@@ -1,4 +1,4 @@
-import { IS_WINDOWS } from './support/platform.js';
+import { IS_WINDOWS, removeTemporary } from './support/platform.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,7 +14,7 @@ const temporaryDirectories: string[] = [];
 
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
+    removeTemporary(directory);
   }
 });
 

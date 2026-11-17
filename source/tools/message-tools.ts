@@ -674,7 +674,7 @@ function resolveChatId(value: unknown): string | number {
 
 async function getMessageHistory(client: TelegramClient, args: any): Promise<ReadOutcome> {
   if (args?.includeMedia === true) {
-    // DESIGN §14: media is a deliberate MVP omission, not an oversight. The
+    // DESIGN §11: media is a deliberate MVP omission, not an oversight. The
     // read format already reports that a message carries media, so adding the
     // download later does not change the shape of this answer.
     throw new Error('Media download is disabled by hardened policy.');

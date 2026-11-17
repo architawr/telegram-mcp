@@ -24,7 +24,7 @@ async function selfTest() {
     throw new Error('Campaign start tool is missing');
   }
   // Stage 5 removed the only tool that could add to the stop list. Growing one
-  // back would let an agent widen its own reach (DESIGN §14).
+  // back would let an agent widen its own reach (DESIGN §11).
   const stopListWriters = toolNames.filter((name) => /suppress|stoplist|stop_list/i.test(name));
   if (stopListWriters.length > 0) {
     throw new Error(`No tool may write the stop list: ${stopListWriters.join(', ')}`);

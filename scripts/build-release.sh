@@ -39,7 +39,7 @@ trap cleanup EXIT
 cleanup
 cd "$PROJECT_DIR"
 
-for required in package.json bun.lock source/main.ts README.md AUTHORIZATION.md PROMPT.md WORKSPACE-AGENTS.md launcher.sh config.example.json Open-Telegram-Campaign-Workspace.command; do
+for required in package.json bun.lock source/main.ts README.md docs/authorization.md docs/prompt-example.ru.md docs/agents.md scripts/macos/launcher.sh config.example.json scripts/macos/open-workspace.command; do
   if [ ! -f "$required" ]; then
     printf 'Missing required build input: %s\n' "$required" >&2
     exit 1
@@ -61,8 +61,8 @@ fi
 hash_source_inputs() {
   (
     cd "$PROJECT_DIR"
-    shasum -a 256 package.json bun.lock tsconfig.json .gitignore README.md AUTHORIZATION.md PROMPT.md WORKSPACE-AGENTS.md launcher.sh config.example.json install.sh Install-Telegram-MCP.command Open-Telegram-Campaign-Workspace.command
-    find source tests scripts -type f -print0 | sort -z | xargs -0 shasum -a 256
+    shasum -a 256 package.json bun.lock tsconfig.json .gitignore README.md README.ru.md config.example.json install.sh install.ps1
+    find source tests scripts docs -type f -print0 | sort -z | xargs -0 shasum -a 256
   )
 }
 
@@ -91,7 +91,7 @@ for directory in "$BUILD_DIR" "$REPRO_DIR"; do
   # described by config.json alone", install.sh and scripts/ for the
   # registration targets. None of them is a compile input, so they stay out of
   # the manifests compared below.
-  install -m 700 launcher.sh install.sh "$directory/"
+  install -m 700 install.sh "$directory/"
   cp -R scripts "$directory/scripts"
   cp -R source "$directory/source"
   cp -R tests "$directory/tests"
@@ -162,11 +162,11 @@ fi
 {
   shasum -a 256 "$PROJECT_DIR/dist/telegram-mcp" | awk '{print $1 "  telegram-mcp"}'
   shasum -a 256 "$PROJECT_DIR/README.md" | awk '{print $1 "  README.md"}'
-  shasum -a 256 "$PROJECT_DIR/AUTHORIZATION.md" | awk '{print $1 "  AUTHORIZATION.md"}'
-  shasum -a 256 "$PROJECT_DIR/PROMPT.md" | awk '{print $1 "  PROMPT.md"}'
-  shasum -a 256 "$PROJECT_DIR/WORKSPACE-AGENTS.md" | awk '{print $1 "  AGENTS.md"}'
-  shasum -a 256 "$PROJECT_DIR/launcher.sh" | awk '{print $1 "  launcher.sh"}'
-  shasum -a 256 "$PROJECT_DIR/Open-Telegram-Campaign-Workspace.command" | awk '{print $1 "  Open-Telegram-Campaign-Workspace.command"}'
+  shasum -a 256 "$PROJECT_DIR/docs/authorization.md" | awk '{print $1 "  AUTHORIZATION.md"}'
+  shasum -a 256 "$PROJECT_DIR/docs/prompt-example.ru.md" | awk '{print $1 "  PROMPT.md"}'
+  shasum -a 256 "$PROJECT_DIR/docs/agents.md" | awk '{print $1 "  AGENTS.md"}'
+  shasum -a 256 "$PROJECT_DIR/scripts/macos/launcher.sh" | awk '{print $1 "  launcher.sh"}'
+  shasum -a 256 "$PROJECT_DIR/scripts/macos/open-workspace.command" | awk '{print $1 "  Open-Telegram-Campaign-Workspace.command"}'
 } > "$PROJECT_DIR/dist/SHA256SUMS"
 
 {
@@ -176,9 +176,12 @@ fi
 
 RELEASE_CHECK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/telegram-mcp-release-check.XXXXXX")"
 install -m 700 dist/telegram-mcp "$RELEASE_CHECK_DIR/telegram-mcp"
-install -m 600 README.md AUTHORIZATION.md PROMPT.md "$RELEASE_CHECK_DIR/"
-install -m 600 WORKSPACE-AGENTS.md "$RELEASE_CHECK_DIR/AGENTS.md"
-install -m 700 launcher.sh Open-Telegram-Campaign-Workspace.command "$RELEASE_CHECK_DIR/"
+install -m 600 README.md "$RELEASE_CHECK_DIR/"
+install -m 600 docs/authorization.md "$RELEASE_CHECK_DIR/AUTHORIZATION.md"
+install -m 600 docs/prompt-example.ru.md "$RELEASE_CHECK_DIR/PROMPT.md"
+install -m 600 docs/agents.md "$RELEASE_CHECK_DIR/AGENTS.md"
+install -m 700 scripts/macos/launcher.sh "$RELEASE_CHECK_DIR/launcher.sh"
+install -m 700 scripts/macos/open-workspace.command "$RELEASE_CHECK_DIR/Open-Telegram-Campaign-Workspace.command"
 install -m 600 dist/SHA256SUMS "$RELEASE_CHECK_DIR/SHA256SUMS"
 (cd "$RELEASE_CHECK_DIR" && shasum -a 256 -c SHA256SUMS)
 (cd "$PROJECT_DIR" && shasum -a 256 -c dist/SOURCE-SHA256SUMS)

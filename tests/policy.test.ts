@@ -1,3 +1,4 @@
+import { removeTemporary, repoPath } from './support/platform.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -25,7 +26,7 @@ const temporaryDirectories: string[] = [];
 
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
+    removeTemporary(directory);
   }
 });
 
@@ -898,7 +899,7 @@ describe('no Telegram path bypasses the policy layer', () => {
     for (const file of sourceFiles(join(PROJECT_DIRECTORY, 'source'))) {
       const contents = readFileSync(file, 'utf8');
       const escapes = NETWORK_ESCAPES.filter(([, pattern]) => pattern.test(contents)).map(([name]) => name);
-      if (escapes.length > 0) observed[relative(PROJECT_DIRECTORY, file)] = escapes;
+      if (escapes.length > 0) observed[repoPath(PROJECT_DIRECTORY, file)] = escapes;
     }
     expect(observed).toEqual({
       // Unix domain sockets only, between the agent-session proxy and the
@@ -933,7 +934,7 @@ describe('no Telegram path bypasses the policy layer', () => {
       for (const match of contents.matchAll(/(?:^|[^\w.])(?:this\.)?[A-Za-z_]*[Cc]lient!?\??\s*\.\s*([A-Za-z_]\w*)\s*\(/g)) {
         methods.add(match[1]!);
       }
-      if (methods.size > 0) observed[relative(PROJECT_DIRECTORY, file)] = [...methods].sort();
+      if (methods.size > 0) observed[repoPath(PROJECT_DIRECTORY, file)] = [...methods].sort();
     }
 
     const expected = Object.fromEntries(
@@ -954,7 +955,7 @@ describe('no Telegram path bypasses the policy layer', () => {
       for (const match of contents.matchAll(/export\s+(?:abstract\s+)?class\s+(\w+)[\s\S]*?constructor\s*\(([\s\S]*?)\)\s*\{/g)) {
         if (match[2]!.includes('TelegramClient')) offenders.push(match[1]!);
       }
-      const relativePath = relative(PROJECT_DIRECTORY, file);
+      const relativePath = repoPath(PROJECT_DIRECTORY, file);
       // The policy layer is where a client is supposed to live.
       if (offenders.length > 0 && !relativePath.startsWith('source/policy/')) {
         observed[relativePath] = offenders.sort();

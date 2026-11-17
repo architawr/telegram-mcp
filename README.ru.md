@@ -1,5 +1,7 @@
 # Telegram MCP
 
+[![CI](https://github.com/architawr/telegram-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/architawr/telegram-mcp/actions/workflows/ci.yml)
+
 [English version](README.md)
 
 Локальный [MCP](https://modelcontextprotocol.io)-сервер, который даёт
@@ -8,7 +10,7 @@ Telegram-аккаунту**: чтение чатов, отправка сооб�
 ожидание ответа, папки и мьют, проверка номера телефона и рассылки по согласию.
 
 Это MTProto-клиент пользовательского аккаунта (на основе
-[mtcute](https://mtcute.dev)), а не Bot API. Он работает на вашем Mac, ходит
+[mtcute](https://mtcute.dev)), а не Bot API. Он работает локально на вашем компьютере, ходит
 только в Telegram и построен вокруг одной идеи: **агент действует от вашего
 имени, поэтому границы держит рантайм** — закреплённый аккаунт, стоп-лист,
 темп, суточные потолки, жёсткая остановка на `FLOOD_WAIT` и append-only журнал
@@ -19,7 +21,15 @@ Telegram-аккаунту**: чтение чатов, отправка сооб�
 > Telegram и приводят к ограничению или блокировке аккаунта. Файл session —
 > полноценный ключ к аккаунту, защищайте его как пароль.
 
-Платформа: macOS на Apple Silicon. Рантайм: [Bun](https://bun.sh) 1.3.14.
+## Поддержка платформ
+
+| Платформа | Статус |
+|---|---|
+| macOS, Apple Silicon | **Поддерживается и проверено** вживую на MacBook Air 13″ (2025, Apple M4, 24 ГБ), macOS 26.5 |
+| Windows 10/11, x64 | **Поддерживается, но на реальной машине не проверено.** Unit-тесты и сборка гоняются в CI на `windows-latest`; установщик, демон в планировщике и живая сессия Telegram ещё не опробованы. Отчёты приветствуются |
+| Linux | Не упаковано: нет установщика и сервиса |
+
+Рантайм: [Bun](https://bun.sh) 1.3.14.
 
 ## Инструменты
 
@@ -69,8 +79,8 @@ Telegram-аккаунту**: чтение чатов, отправка сооб�
   `PATH`, а тесты падают, если какой-либо модуль импортирует HTTP- или
   сетевой клиент.
 
-Обоснование решений — в [DESIGN.md](DESIGN.md), контракт авторизации — в
-[AUTHORIZATION.md](AUTHORIZATION.md).
+Обоснование решений — в [docs/design.ru.md](docs/design.ru.md), контракт авторизации — в
+[docs/authorization.md](docs/authorization.md).
 
 ## Архитектура
 
@@ -80,16 +90,20 @@ Telegram-аккаунту**: чтение чатов, отправка сооб�
 сессия агента ─┘                                             (launchd)
 ```
 
-- **Один демон на аккаунт** под launchd (`local.telegram-mcp`). Он владеет
+- **Один демон на аккаунт**: под launchd (`local.telegram-mcp`) на macOS или
+  задачей планировщика (`TelegramMCP`) на Windows. Он владеет
   файлом session и его singleton lock, единственным соединением с Telegram,
   слоем политики, темпом и журналом. Стартует при входе в систему, launchd
   поднимает его после любого выхода.
-- **Каждая сессия агента** запускает `launcher.sh` — тонкий stdio-прокси в
-  сокет демона `session/telegram-mcp.sock`. Прокси не читает секреты и не
-  открывает session, поэтому сессий одновременно может быть сколько угодно.
-- Сокет имеет права `0600` и лежит в каталоге session с правами `0700`:
-  подключиться может только ваш пользователь macOS — тот же, кому и так
-  доступен файл session.
+- **Каждая сессия агента** запускает тонкий stdio-прокси (`launcher.sh` на
+  macOS, `telegram-mcp.exe --connect` на Windows) к демону. Прокси не читает
+  секреты и не открывает session, поэтому сессий одновременно может быть
+  сколько угодно.
+- На macOS демон слушает `session/telegram-mcp.sock` с правами `0600` в
+  каталоге session с правами `0700`: подключиться может только ваш
+  пользователь — тот же, кому и так доступен файл session. На Windows это
+  именованный канал `\\.\pipe\telegram-mcp-<hash>`, а каталог установки
+  закрыт для всех, кроме вас и SYSTEM.
 - Сокет поднимается раньше подключения к Telegram, поэтому инструменты видны
   всегда; пока демон подключается или ждёт `FLOOD_WAIT`, вызов инструмента
   возвращает причину и время следующей попытки.
@@ -97,7 +111,7 @@ Telegram-аккаунту**: чтение чатов, отправка сооб�
   повторяет MCP-рукопожатие. Запрос, выполнявшийся в момент обрыва, получает
   явную ошибку «исход неизвестен» и не повторяется.
 
-## Установка
+## Установка на macOS
 
 ### 1. Получите API-ключи Telegram
 
@@ -170,9 +184,39 @@ claude mcp get telegram           # Claude Code
 Затем попросите агента вызвать `telegram_authorization_status`: он должен
 вернуть `ownerAuthorized: true` и ваш ID.
 
+## Установка на Windows
+
+> На реальной машине пока не проверено — см. [Поддержка платформ](#поддержка-платформ).
+
+Нужны [Bun](https://bun.sh) 1.3.14 и PowerShell. Получите API-ключи, как в
+шаге 1 выше, затем:
+
+```powershell
+git clone https://github.com/architawr/telegram-mcp.git
+cd telegram-mcp
+bun install --frozen-lockfile --ignore-scripts
+bun run build:windows                       # dist\telegram-mcp.exe
+
+$App = "$env:LOCALAPPDATA\TelegramMCP"
+New-Item -ItemType Directory -Force "$App\secrets" | Out-Null
+Set-Content -NoNewline "$App\secrets\api_id"   'ВАШ_API_ID'
+Set-Content -NoNewline "$App\secrets\api_hash" 'ВАШ_API_HASH'
+Copy-Item config.example.json "$App\config.json"   # затем впишите ownerId
+
+.\dist\telegram-mcp.exe --login --config "$App\config.json"
+powershell -ExecutionPolicy Bypass -File .\install.ps1   # -Target claude-code | claude | all
+```
+
+`install.ps1` копирует бинарник в `%LOCALAPPDATA%\TelegramMCP\bin`, закрывает
+каталог для всех, кроме вас, регистрирует задачу планировщика `TelegramMCP`
+(старт при входе, перезапуск при сбое) и регистрирует сервер в Claude Code
+(`claude mcp add --scope user`) и/или Claude Desktop
+(`%APPDATA%\Claude\claude_desktop_config.json`). Codex на Windows пока не
+подключается. Лог демона — `%LOCALAPPDATA%\TelegramMCP\logs\daemon.log`.
+
 ## Конфигурация
 
-`config.json` лежит рядом с launcher-ом. Относительные пути разрешаются от его
+`config.json` лежит в каталоге установки. Относительные пути разрешаются от его
 каталога, поэтому установку можно целиком перенести на другой Mac.
 
 ```json
@@ -203,13 +247,16 @@ claude mcp get telegram           # Claude Code
 
 ## Эксплуатация
 
-| Задача | Команда |
-|---|---|
-| Перезапустить демон (снимает и остановку после неоднозначной отправки) | `launchctl kickstart -k gui/$(id -u)/local.telegram-mcp` |
-| Остановить | `launchctl bootout gui/$(id -u)/local.telegram-mcp` |
-| Лог | `~/Library/Application Support/TelegramMCP/logs/daemon.log` |
-| Обновить | `git pull && scripts/build-release.sh && ./install.sh` — сессии агентов переподключатся сами |
-| Пополнить стоп-лист | правка `stopList` в `config.json`, затем перезапуск демона |
+| Задача | macOS | Windows |
+|---|---|---|
+| Перезапустить демон (снимает и остановку после неоднозначной отправки) | `launchctl kickstart -k gui/$(id -u)/local.telegram-mcp` | `schtasks /End /TN TelegramMCP`, затем `schtasks /Run /TN TelegramMCP` |
+| Остановить | `launchctl bootout gui/$(id -u)/local.telegram-mcp` | `schtasks /End /TN TelegramMCP` |
+| Лог | `~/Library/Application Support/TelegramMCP/logs/daemon.log` | `%LOCALAPPDATA%\TelegramMCP\logs\daemon.log` |
+| Обновить | `git pull && scripts/build-release.sh && ./install.sh` | `git pull`, `bun run build:windows`, `.\install.ps1` |
+
+После перезапуска или обновления сессии агентов переподключаются сами. Чтобы
+добавить чат в стоп-лист, поправьте `stopList` в `config.json` и перезапустите
+демон.
 
 Старый режим «один процесс на сессию агента» с эксклюзивной блокировкой
 доступен как `launcher.sh --stdio`.
@@ -224,6 +271,10 @@ claude mcp remove telegram --scope user   # и/или уберите из кон
 # вам больше не нужны session и журнал.
 ```
 
+На Windows: `Unregister-ScheduledTask -TaskName TelegramMCP`, уберите
+регистрацию из Claude и удалите `%LOCALAPPDATA%\TelegramMCP`, если он больше
+не нужен.
+
 Имеет смысл также завершить сеанс в Telegram → Настройки → Устройства.
 
 ## Особенности хостов
@@ -237,7 +288,7 @@ claude mcp remove telegram --scope user   # и/или уберите из кон
   project-scoped конфиг в выделенной доверенной папке
   (`TelegramMCP/workspace`); содержимое MCP исключено из Codex memories.
 - В установленной папке workspace лежат `AGENTS.md` и `CLAUDE.md` с правилами
-  для агентов; [PROMPT.md](PROMPT.md) — пример промпта владельца.
+  для агентов; [docs/prompt-example.ru.md](docs/prompt-example.ru.md) — пример промпта владельца.
 
 ## Разработка
 
@@ -248,7 +299,8 @@ bun test
 bun run self-test
 ```
 
-Тесты никогда не ходят в Telegram: клиент подменён. `scripts/live-smoke.ts` —
+Тесты никогда не ходят в Telegram: клиент подменён. CI прогоняет их на
+macOS и Windows при каждом пуше. `scripts/live-smoke.ts` —
 ручная сквозная проверка через установленный launcher.
 
 ## Лицензия
