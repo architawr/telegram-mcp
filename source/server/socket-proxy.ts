@@ -1,3 +1,4 @@
+import { daemonRestartHint } from '../platform.js';
 import { connectLocalSocket, type LocalSocket } from './local-socket.js';
 import type { Readable, Writable } from 'node:stream';
 
@@ -18,8 +19,7 @@ type JsonRpcMessage = {
   method?: string;
 };
 
-const DAEMON_DOWN =
-  'The Telegram MCP daemon is not running. Start it with: launchctl kickstart gui/$(id -u)/local.telegram-mcp — or re-run install.sh.';
+const DAEMON_DOWN = `The Telegram MCP daemon is not running. Start it with: ${daemonRestartHint()}.`;
 const CONNECTION_LOST =
   'The connection to the Telegram MCP daemon was lost while this request was running, so its outcome is unknown. If it was a send or a click, check the chat before repeating it.';
 

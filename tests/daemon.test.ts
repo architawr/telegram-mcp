@@ -1,3 +1,4 @@
+import { IS_WINDOWS, posixTest } from './support/platform.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,13 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
+
+let pipeCounter = 0;
+/** A fresh socket address: a file in a temp directory, or a named pipe on Windows. */
+function socketAddress(directory: string, name = 's.sock'): string {
+  if (IS_WINDOWS) return `\\\\.\\pipe\\tgd-test-${process.pid}-${++pipeCounter}`;
+  return join(directory, name);
+}
 
 function socketDirectory(): string {
   const directory = mkdtempSync(join(tmpdir(), 'tgd-'));
@@ -90,7 +98,7 @@ function agentSession(socketPath: string, connectTimeoutMs = 2_000) {
 
 describe('shared daemon', () => {
   test('several agent sessions use one daemon at the same time', async () => {
-    const socketPath = join(socketDirectory(), 's.sock');
+    const socketPath = socketAddress(socketDirectory());
     let starts = 0;
     await startDaemon(socketPath, async () => { starts += 1; return fakeRuntime(); });
 
@@ -107,7 +115,7 @@ describe('shared daemon', () => {
     expect(starts).toBe(1);
   });
 
-  test('the socket is private to the owner and only replaces a stale socket', async () => {
+  posixTest('the socket is private to the owner and only replaces a stale socket', async () => {
     const directory = socketDirectory();
     const socketPath = join(directory, 's.sock');
     await startDaemon(socketPath, async () => fakeRuntime());
@@ -125,7 +133,7 @@ describe('shared daemon', () => {
   });
 
   test('tools are listed while Telegram is connecting, and a call says why it cannot run', async () => {
-    const socketPath = join(socketDirectory(), 's.sock');
+    const socketPath = socketAddress(socketDirectory());
     let release: (runtime: DaemonRuntime) => void = () => {};
     await startDaemon(socketPath, () => new Promise((resolve) => { release = resolve; }));
 
@@ -144,7 +152,7 @@ describe('shared daemon', () => {
   });
 
   test('a FLOOD_WAIT at startup is reported with its deadline and retried after it', async () => {
-    const socketPath = join(socketDirectory(), 's.sock');
+    const socketPath = socketAddress(socketDirectory());
     const blockedUntil = Date.now() + 60_000;
     let attempts = 0;
     await startDaemon(
@@ -169,7 +177,7 @@ describe('shared daemon', () => {
   });
 
   test('a daemon restart does not drop the agent session', async () => {
-    const socketPath = join(socketDirectory(), 's.sock');
+    const socketPath = socketAddress(socketDirectory());
     const first = new TelegramDaemon({
       socketPath,
       startRuntime: async () => fakeRuntime(),
@@ -194,7 +202,7 @@ describe('shared daemon', () => {
   });
 
   test('a request in flight when the daemon goes away is answered as unknown, not retried', async () => {
-    const socketPath = join(socketDirectory(), 's.sock');
+    const socketPath = socketAddress(socketDirectory());
     let release: (runtime: DaemonRuntime) => void = () => {};
     const daemon = new TelegramDaemon({
       socketPath,
@@ -220,7 +228,7 @@ describe('shared daemon', () => {
   });
 
   test('without a daemon the agent gets an explicit error instead of hanging', async () => {
-    const socketPath = join(socketDirectory(), 's.sock');
+    const socketPath = socketAddress(socketDirectory());
     const session = agentSession(socketPath, 200);
     const answer = await session.request('initialize', {
       protocolVersion: '2025-06-18',
@@ -231,6 +239,15 @@ describe('shared daemon', () => {
   });
 
   test('daemon and proxy agree on the socket next to the session file', () => {
-    expect(daemonSocketPath('/x/TelegramMCP/session/session')).toBe('/x/TelegramMCP/session/telegram-mcp.sock');
+    expect(daemonSocketPath('/x/TelegramMCP/session/session', false)).toBe('/x/TelegramMCP/session/telegram-mcp.sock');
+  });
+
+  test('on Windows the daemon listens on a per-installation named pipe', () => {
+    const a = daemonSocketPath('C:\\Users\\u\\AppData\\Local\\TelegramMCP\\session\\session', true);
+    const b = daemonSocketPath('D:\\other\\session\\session', true);
+    expect(a).toMatch(/^\\\\\.\\pipe\\telegram-mcp-[0-9a-f]{16}$/);
+    expect(a).not.toBe(b);
+    // The same directory spelled differently is still the same installation.
+    expect(daemonSocketPath('c:\\users\\u\\appdata\\local\\telegrammcp\\session\\session', true)).toBe(a);
   });
 });

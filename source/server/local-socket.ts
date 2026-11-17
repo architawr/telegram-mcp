@@ -2,13 +2,16 @@ import * as net from 'node:net';
 import * as path from 'node:path';
 
 /**
- * The one module allowed to import node:net, and only for Unix domain sockets
- * between the agent-session proxy and the daemon on this Mac. Both helpers
- * take a filesystem path and nothing else: there is no host, no port and no
- * way to reach the network through them (DESIGN §4.1 still holds — the only
- * egress of this process is MTProto).
+ * The one module allowed to import node:net, and only for local IPC between
+ * the agent-session proxy and the daemon: a Unix domain socket given by an
+ * absolute filesystem path, or on Windows a named pipe (\\.\pipe\name).
+ * There is no host, no port and no way to reach the network through these
+ * helpers — the only egress of this process stays MTProto (DESIGN §4.1).
  */
 function requireSocketPath(socketPath: string): string {
+  if (typeof socketPath === 'string' && /^\\\\\.\\pipe\\[\w.-]+$/.test(socketPath)) {
+    return socketPath; // a Windows named pipe: local by construction
+  }
   if (typeof socketPath !== 'string' || !path.isAbsolute(socketPath) || socketPath.includes('\0')) {
     throw new Error(`A local socket must be an absolute filesystem path: ${String(socketPath)}`);
   }

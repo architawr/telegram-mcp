@@ -1,3 +1,4 @@
+import { IS_WINDOWS } from './support/platform.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 const PROJECT_DIRECTORY = join(import.meta.dir, '..');
 const INSTALLER = join(PROJECT_DIRECTORY, 'install.sh');
 const REGISTER = join(PROJECT_DIRECTORY, 'scripts', 'register-claude-code.sh');
-const LAUNCHER = '/Users/somebody/Library/Application Support/TelegramMCP/launcher.sh';
+const LAUNCHER = '/opt/telegram-mcp/launcher.sh';
 
 const temporaryDirectories: string[] = [];
 
@@ -63,11 +64,12 @@ function ownerConfig(): Record<string, unknown> {
     mcpServers: {
       'someone-elses-server': { type: 'stdio', command: '/usr/bin/true', args: ['--keep'], env: {} },
     },
-    projects: { '/Users/somebody/work': { mcpServers: {} } },
+    projects: { '/srv/project': { mcpServers: {} } },
   };
 }
 
-describe('the installer knows the host the real consumer runs in', () => {
+// The installer and the registration helper are bash: macOS and Linux only.
+describe.skipIf(IS_WINDOWS)('the installer knows the host the real consumer runs in', () => {
   test('--help offers the claude-code target next to the other two', () => {
     const help = spawnSync('/bin/bash', [INSTALLER, '--help'], { encoding: 'utf8', cwd: PROJECT_DIRECTORY });
     expect(help.status).toBe(0);
@@ -91,7 +93,7 @@ describe('the installer knows the host the real consumer runs in', () => {
   });
 });
 
-describe('the Claude Code registration lands in user scope', () => {
+describe.skipIf(IS_WINDOWS)('the Claude Code registration lands in user scope', () => {
   test('the entry appears in the top-level mcpServers, not under a project', () => {
     const home = temporaryHome();
     const configPath = join(home, '.claude.json');
@@ -103,7 +105,7 @@ describe('the Claude Code registration lands in user scope', () => {
     const document = read(configPath);
     expect(document.mcpServers.telegram).toMatchObject({ command: LAUNCHER, args: [] });
     // A registration under a project path would not survive the next worktree.
-    expect(document.projects['/Users/somebody/work'].mcpServers).toEqual({});
+    expect(document.projects['/srv/project'].mcpServers).toEqual({});
   });
 
   test('a second run neither duplicates the entry nor fails', () => {
@@ -155,7 +157,7 @@ describe('the Claude Code registration lands in user scope', () => {
       expect({ key, present: key in after }).toEqual({ key, present: true });
     }
     expect(after.theme).toBe('light');
-    expect(Object.keys(after.projects)).toEqual(['/Users/somebody/work']);
+    expect(Object.keys(after.projects)).toEqual(['/srv/project']);
   });
 
   test('the previous file is backed up before anything is written', () => {

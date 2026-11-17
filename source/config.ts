@@ -1,3 +1,4 @@
+import { ENFORCES_POSIX_MODES } from './platform.js';
 import * as path from 'node:path';
 import process from 'node:process';
 import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
@@ -161,8 +162,16 @@ export function readProtectedSecretFile(filePath: string, label: string): string
  * Resolves the configuration path from the environment. The launcher sets this
  * variable to the config.json that sits next to the installation.
  */
-export function configPathFromEnvironment(environment: NodeJS.ProcessEnv = process.env): string {
-  const configured = environment[CONFIG_PATH_VARIABLE]?.trim();
+export function configPathFromEnvironment(
+  environment: NodeJS.ProcessEnv = process.env,
+  argv: readonly string[] = process.argv,
+): string {
+  // `--config <path>` is how a host registration on Windows names the
+  // installation (there is no launcher script there); it wins over the variable.
+  const flag = argv.indexOf('--config');
+  const fromFlag = flag >= 0 ? argv[flag + 1]?.trim() : undefined;
+  if (flag >= 0 && !fromFlag) throw new Error('--config needs a path to config.json');
+  const configured = fromFlag || environment[CONFIG_PATH_VARIABLE]?.trim();
   if (!configured) {
     throw new Error(`${CONFIG_PATH_VARIABLE} must point to the config.json of this installation`);
   }
@@ -376,6 +385,8 @@ function assertOwnedAndPrivate(
   label: string,
   resolved: string,
 ): void {
+  // Windows protects these files with the ACLs of the user profile instead.
+  if (!ENFORCES_POSIX_MODES) return;
   if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
     throw new Error(`${label} must be owned by the current user: ${resolved}`);
   }

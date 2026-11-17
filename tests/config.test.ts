@@ -1,3 +1,4 @@
+import { posixTest } from './support/platform.js';
 import { afterEach, expect, test } from 'bun:test';
 import {
   chmodSync,
@@ -11,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { configPathFromEnvironment, loadConfig } from '../source/config.js';
@@ -192,7 +193,7 @@ test('a configuration that is not a JSON object is refused', () => {
   expect(() => loadConfig(configPath)).toThrow('must be a JSON object');
 });
 
-test('a symlinked configuration file is refused', () => {
+posixTest('a symlinked configuration file is refused', () => {
   const { configPath: realConfig } = installation();
   const directory = temporaryDirectory('telegram-mcp-config-symlink-');
   const linkPath = join(directory, 'config.json');
@@ -200,7 +201,7 @@ test('a symlinked configuration file is refused', () => {
   expect(() => loadConfig(linkPath)).toThrow('not a symlink');
 });
 
-test('a configuration readable by group or other users is refused', () => {
+posixTest('a configuration readable by group or other users is refused', () => {
   const { configPath } = installation({}, { mode: 0o644 });
   expect(() => loadConfig(configPath)).toThrow('must not be accessible by group or other users');
 });
@@ -286,6 +287,12 @@ test('the configuration path variable is required', () => {
   expect(configPathFromEnvironment({ TELEGRAM_MCP_CONFIG: '/tmp/config.json' })).toBe('/tmp/config.json');
 });
 
+test('--config on the command line wins over the environment variable', () => {
+  expect(configPathFromEnvironment({ TELEGRAM_MCP_CONFIG: '/tmp/a.json' }, ['bun', 'main', '--config', '/tmp/b.json']))
+    .toBe(resolve('/tmp/b.json'));
+  expect(() => configPathFromEnvironment({}, ['bun', 'main', '--config'])).toThrow('--config needs a path');
+});
+
 test('--print-paths reports the resolved installation paths to the launcher', () => {
   const { directory, configPath } = installation();
   const result = spawnSync('bun', ['source/main.ts', '--print-paths'], {
@@ -350,7 +357,7 @@ test('the runtime environment is built from the configuration and never echoes s
   expect(result.stdout).not.toContain(API_ID);
 });
 
-test('the runtime refuses credential files that group or other users can read', () => {
+posixTest('the runtime refuses credential files that group or other users can read', () => {
   const { directory, configPath } = authorizedInstallation();
   chmodSync(join(directory, 'secrets', 'api_hash'), 0o644);
   const result = spawnSync('bun', [
@@ -366,7 +373,7 @@ test('the runtime refuses credential files that group or other users can read', 
   expect(result.stderr).not.toContain(API_HASH);
 });
 
-test('launcher.sh drives the installation from config.json and knows no account', () => {
+posixTest('launcher.sh drives the installation from config.json and knows no account', () => {
   const { directory, configPath } = authorizedInstallation();
   // Deliberately loose modes: the launcher is expected to tighten them.
   chmodSync(configPath, 0o644);
@@ -415,7 +422,7 @@ test('launcher.sh drives the installation from config.json and knows no account'
   expect(launcher).not.toMatch(/\d{6,}/);
 });
 
-test('launcher.sh without arguments is the per-session proxy and touches no secret', () => {
+posixTest('launcher.sh without arguments is the per-session proxy and touches no secret', () => {
   const { directory, configPath } = authorizedInstallation();
   chmodSync(join(directory, 'secrets', 'api_id'), 0o644);
   copyFileSync(join(PROJECT_DIRECTORY, 'launcher.sh'), join(directory, 'launcher.sh'));

@@ -1,3 +1,4 @@
+import { ENFORCES_POSIX_MODES } from '../platform.js';
 import { Database } from 'bun:sqlite';
 import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -167,7 +168,7 @@ export class CampaignStore {
     if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
       throw new Error('Campaign state directory must be a real directory, not a symlink');
     }
-    if (typeof process.getuid === 'function' && parentStat.uid !== process.getuid()) {
+    if (ENFORCES_POSIX_MODES && typeof process.getuid === 'function' && parentStat.uid !== process.getuid()) {
       throw new Error('Campaign state directory must be owned by the current user');
     }
     chmodSync(parent, 0o700);
@@ -177,10 +178,10 @@ export class CampaignStore {
       if (!databaseStat.isFile() || databaseStat.isSymbolicLink()) {
         throw new Error('Campaign database must be a regular file, not a symlink');
       }
-      if (typeof process.getuid === 'function' && databaseStat.uid !== process.getuid()) {
+      if (ENFORCES_POSIX_MODES && typeof process.getuid === 'function' && databaseStat.uid !== process.getuid()) {
         throw new Error('Campaign database must be owned by the current user');
       }
-      if ((databaseStat.mode & 0o077) !== 0) {
+      if (ENFORCES_POSIX_MODES && (databaseStat.mode & 0o077) !== 0) {
         throw new Error('Campaign database must not be accessible by group or other users');
       }
     }

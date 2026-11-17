@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { VERSION } from './version.js';
 
 process.umask(0o077);
 
@@ -130,7 +131,29 @@ async function printConfigPaths() {
   );
 }
 
+const USAGE = `telegram-mcp — MCP server for your personal Telegram account
+
+Usage:
+  telegram-mcp --connect   [--config <path>]  stdio proxy for one agent session (what MCP hosts run)
+  telegram-mcp --daemon    [--config <path>] [--log <file>]  the long-running owner of the Telegram session
+  telegram-mcp --login     [--config <path>]  one-time interactive sign-in that creates the session
+  telegram-mcp --stdio     [--config <path>]  legacy: one exclusive process per agent session
+  telegram-mcp --print-paths [--config <path>]
+  telegram-mcp --self-test | --version | --help
+
+The configuration is read from --config, or from TELEGRAM_MCP_CONFIG.
+`;
+
 async function main() {
+  if (process.argv.includes('--help') || process.argv.includes('-h')) {
+    process.stdout.write(USAGE);
+    return;
+  }
+  if (process.argv.includes('--version')) {
+    process.stdout.write(`${VERSION}\n`);
+    return;
+  }
+
   if (process.argv.includes('--self-test')) {
     await selfTest();
     return;
@@ -185,6 +208,15 @@ async function main() {
 }
 
 async function runDaemon() {
+  // `--log <file>`: where a daemon without a supervisor-provided stderr (the
+  // Windows scheduled task) keeps its log. launchd redirects stderr itself.
+  const logFlag = process.argv.indexOf('--log');
+  if (logFlag >= 0 && process.argv[logFlag + 1]) {
+    const { createWriteStream } = await import('node:fs');
+    const { format } = await import('node:util');
+    const log = createWriteStream(process.argv[logFlag + 1]!, { flags: 'a', mode: 0o600 });
+    console.error = (...parts: unknown[]) => { log.write(`${new Date().toISOString()} ${format(...parts)}\n`); };
+  }
   const { TelegramCore, canonicalSessionDirectory } = await import('./server/telegram-server.js');
   const { SingletonLock } = await import('./server/singleton-lock.js');
   const { createMcpServer } = await import('./server/mcp-endpoint.js');

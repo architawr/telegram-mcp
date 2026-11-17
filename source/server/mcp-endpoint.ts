@@ -1,3 +1,4 @@
+import { VERSION } from '../version.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import {
   ListToolsRequestSchema,
@@ -37,7 +38,7 @@ export function createMcpServer(runtime: RuntimeAccessor): Server {
   const server = new Server(
     {
       name: 'telegram-mcp',
-      version: '3.1.0-shared-daemon',
+      version: VERSION,
     },
     {
       capabilities: {

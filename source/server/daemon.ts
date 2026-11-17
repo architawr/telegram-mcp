@@ -1,6 +1,7 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
+import { isNamedPipe } from './socket-path.js';
 import { listenLocalSocket, type LocalSocket, type LocalSocketServer } from './local-socket.js';
 import { RuntimeUnavailableError, type RuntimeAccessor, type TelegramRuntime } from './mcp-endpoint.js';
 
@@ -78,12 +79,13 @@ export class TelegramDaemon {
 
   async start(): Promise<void> {
     const { socketPath } = this.options;
-    if (Buffer.byteLength(socketPath) > MAX_SOCKET_PATH_BYTES) {
+    const pipe = isNamedPipe(socketPath);
+    if (!pipe && Buffer.byteLength(socketPath) > MAX_SOCKET_PATH_BYTES) {
       throw new Error(`Socket path is longer than macOS allows (${MAX_SOCKET_PATH_BYTES} bytes): ${socketPath}`);
     }
     // The caller holds the singleton lock, so a socket file left here belongs
     // to a dead daemon. Anything that is not a socket is not ours to delete.
-    try {
+    if (!pipe) try {
       const existing = lstatSync(socketPath);
       if (!existing.isSocket()) {
         throw new Error(`Refusing to replace a non-socket file at ${socketPath}`);
@@ -94,7 +96,7 @@ export class TelegramDaemon {
     }
 
     const listener = await listenLocalSocket(socketPath, (socket) => this.accept(socket));
-    chmodSync(socketPath, 0o600);
+    if (!pipe) chmodSync(socketPath, 0o600);
     this.listener = listener;
     this.log(`listening on ${socketPath}`);
     void this.connectTelegram();
@@ -176,9 +178,11 @@ export class TelegramDaemon {
     if (listener) {
       await new Promise<void>((resolve) => listener.close(() => resolve()));
     }
-    try {
-      unlinkSync(this.options.socketPath);
-    } catch {}
+    if (!isNamedPipe(this.options.socketPath)) {
+      try {
+        unlinkSync(this.options.socketPath);
+      } catch {}
+    }
     const runtime = this.runtime;
     this.runtime = null;
     await runtime?.close();
