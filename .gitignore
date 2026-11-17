@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.log
+campaign-state/
+/config.json
+secrets/
+session/
+session-*
+.*.bun-build
+.DS_Store

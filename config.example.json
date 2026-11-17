@@ -1,0 +1,20 @@
+{
+  "ownerId": "REPLACE_WITH_NUMERIC_TELEGRAM_USER_ID",
+  "sessionPath": "./session/session",
+  "statePath": "./state",
+  "secrets": {
+    "apiIdFile": "./secrets/api_id",
+    "apiHashFile": "./secrets/api_hash"
+  },
+  "limits": {
+    "soft": { "minIntervalMs": 1000, "dailyMax": 1000 },
+    "cold": { "minIntervalMs": 5000, "dailyMax": 30 },
+    "lookup": { "minIntervalMs": 5000, "dailyMax": 100 },
+    "settings": { "minIntervalMs": 2000, "dailyMax": 200 },
+    "maxCampaignRecipients": 500
+  },
+  "stopList": {
+    "chatIds": [],
+    "usernames": []
+  }
+}
