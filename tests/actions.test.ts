@@ -5,7 +5,7 @@ import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { tl, type TelegramClient } from '@mtcute/bun';
 import type { ConfiguredStopList, RateLimitPolicy } from '../source/config.js';
-import { CampaignStore } from '../source/campaign/store.js';
+import { DeliveryStore } from '../source/store/delivery-store.js';
 import { TelegramPolicy } from '../source/policy/telegram-policy.js';
 import { RateLimitedError, StopListedError } from '../source/policy/types.js';
 import { handleToolCall, registerTools, type ToolResult } from '../source/tools/index.js';
@@ -174,7 +174,7 @@ function fixture(options: ActingClientOptions & {
   stopList?: ConfiguredStopList;
   limits?: RateLimitPolicy;
 } = {}) {
-  const store = new CampaignStore(temporaryDatabase());
+  const store = new DeliveryStore(temporaryDatabase());
   const { client, calls } = actingClient(options);
   const clock = { at: START_OF_TEST_TIME };
   const policy = new TelegramPolicy({
@@ -199,7 +199,7 @@ function payload(result: ToolResult): string {
   return result.content.map((item) => item.text).join('\n');
 }
 
-function journal(store: CampaignStore) {
+function journal(store: DeliveryStore) {
   return store.getRecentActions(OWNER_ID).map((row) => ({
     action: row.action,
     result: row.result,
@@ -932,8 +932,8 @@ describe('the acting half keeps the invariants the reading half established', ()
     // answered `directOutboundActionsEnabled: false` until stage 4 — a literal,
     // not a live reading, which sent the first real consumer away from work it
     // was told to do.
-    const manager = readFileSync(join(PROJECT_DIRECTORY, 'source/campaign/campaign-manager.ts'), 'utf8');
-    const status = manager.slice(manager.indexOf('async authorizationStatus('));
+    const source = readFileSync(join(PROJECT_DIRECTORY, 'source/policy/account-status.ts'), 'utf8');
+    const status = source.slice(source.indexOf('async authorizationStatus('));
     const payload = status.slice(0, status.indexOf('\n  }'));
     expect(payload).toContain('directOutboundActionsEnabled: true');
     expect(payload).not.toContain('directOutboundActionsEnabled: false');

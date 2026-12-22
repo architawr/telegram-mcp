@@ -1,5 +1,5 @@
 import type { ConfiguredStopList } from '../config.js';
-import type { CampaignStore } from '../campaign/store.js';
+import type { DeliveryStore } from '../store/delivery-store.js';
 import { chatIdVariants, normalizeUsername, type ChatTarget } from './types.js';
 
 /**
@@ -16,7 +16,7 @@ export class StopList {
 
   constructor(
     configured: ConfiguredStopList,
-    private readonly store: Pick<CampaignStore, 'isSuppressed'>,
+    private readonly store: Pick<DeliveryStore, 'isSuppressed'>,
     private readonly ownerId: string,
   ) {
     const chatIds = new Set<string>();

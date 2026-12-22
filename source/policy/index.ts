@@ -22,7 +22,6 @@ export {
   StopListedError,
   type ActionLogResult,
   type ActionName,
-  type CampaignActionName,
   type ChatTarget,
   type RateClass,
   type ReadActionName,

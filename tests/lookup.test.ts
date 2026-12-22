@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { Database } from 'bun:sqlite';
 import { MtPeerNotFoundError, tl, type TelegramClient } from '@mtcute/bun';
 import type { ConfiguredStopList, RateLimitPolicy } from '../source/config.js';
-import { CampaignStore } from '../source/campaign/store.js';
-import { CampaignManager } from '../source/campaign/campaign-manager.js';
+import { DeliveryStore } from '../source/store/delivery-store.js';
+import { AccountStatus } from '../source/policy/account-status.js';
 import { TelegramPolicy } from '../source/policy/telegram-policy.js';
 import { RateLimitedError, StopListedError } from '../source/policy/types.js';
 import { handleContactsTools } from '../source/tools/contacts-tools.js';
@@ -106,7 +106,7 @@ function fixture(options: LookupClientOptions & {
   stopList?: ConfiguredStopList;
   limits?: RateLimitPolicy;
 } = {}) {
-  const store = new CampaignStore(temporaryDatabase());
+  const store = new DeliveryStore(temporaryDatabase());
   const { client, calls } = lookupClient(options);
   const clock = { at: START_OF_TEST_TIME };
   const policy = new TelegramPolicy({
@@ -135,7 +135,7 @@ function header(result: ToolResult): Record<string, any> {
   return JSON.parse(payload(result).split('\n')[0]!);
 }
 
-function journal(store: CampaignStore) {
+function journal(store: DeliveryStore) {
   return store.getRecentActions(OWNER_ID).map((row) => ({
     action: row.action,
     result: row.result,
@@ -152,7 +152,7 @@ const NUMBER_WITHOUT_ACCOUNT = '9997654321';
 
 describe('the lookup class in the durable schema', () => {
   test('a lookup is journalled under its own rate class', () => {
-    const store = new CampaignStore(temporaryDatabase());
+    const store = new DeliveryStore(temporaryDatabase());
     store.appendAction({
       ownerId: OWNER_ID,
       at: 1_700_000_000_000,
@@ -212,7 +212,7 @@ describe('the lookup class in the durable schema', () => {
     legacy.close();
     chmodSync(path, 0o600);
 
-    const store = new CampaignStore(path);
+    const store = new DeliveryStore(path);
     store.appendAction({
       ownerId: OWNER_ID,
       at: 1_700_000_001_000,
@@ -229,7 +229,6 @@ describe('the lookup class in the durable schema', () => {
       rateClass: 'lookup',
       limits: DEFAULT_LIMITS,
       peerId: null,
-      campaign: null,
     });
     expect(reservation.status).toBe('reserved');
 
@@ -250,7 +249,7 @@ describe('the lookup class in the durable schema', () => {
   });
 
   test('an unknown rate class is still refused by the schema', () => {
-    const store = new CampaignStore(temporaryDatabase());
+    const store = new DeliveryStore(temporaryDatabase());
     expect(() => store.appendAction({
       ownerId: OWNER_ID,
       at: 1_700_000_000_000,
@@ -267,7 +266,7 @@ describe('the lookup class in the durable schema', () => {
 
 describe('the lookup budget', () => {
   test('a lookup consumes its own daily ceiling and the account-wide one', () => {
-    const store = new CampaignStore(temporaryDatabase());
+    const store = new DeliveryStore(temporaryDatabase());
     const limits: RateLimitPolicy = {
       soft: { minIntervalMs: 1000, dailyMax: 1000 },
       cold: { minIntervalMs: 5000, dailyMax: 30 },
@@ -276,16 +275,16 @@ describe('the lookup budget', () => {
     let now = 1_700_000_000_000;
     for (let index = 0; index < 2; index++) {
       const reservation = store.reserveDelivery({
-        ownerId: OWNER_ID, now, rateClass: 'lookup', limits, peerId: null, campaign: null,
+        ownerId: OWNER_ID, now, rateClass: 'lookup', limits, peerId: null,
       });
       expect(reservation.status).toBe('reserved');
       if (reservation.status !== 'reserved') throw new Error('Expected reservation');
-      store.markSent(null, null, reservation.attemptId, 0, now);
+      store.markSent(reservation.attemptId);
       now += limits.lookup.minIntervalMs;
     }
 
     const third = store.reserveDelivery({
-      ownerId: OWNER_ID, now, rateClass: 'lookup', limits, peerId: null, campaign: null,
+      ownerId: OWNER_ID, now, rateClass: 'lookup', limits, peerId: null,
     });
     expect(third).toEqual({ status: 'daily-limit', scope: 'lookup', limit: 2 });
 
@@ -298,13 +297,13 @@ describe('the lookup budget', () => {
   });
 
   test('the account-wide interval after a lookup is the lookup one, and it holds back a soft send', () => {
-    const store = new CampaignStore(temporaryDatabase());
+    const store = new DeliveryStore(temporaryDatabase());
     const start = 1_700_000_000_000;
     const reservation = store.reserveDelivery({
-      ownerId: OWNER_ID, now: start, rateClass: 'lookup', limits: DEFAULT_LIMITS, peerId: null, campaign: null,
+      ownerId: OWNER_ID, now: start, rateClass: 'lookup', limits: DEFAULT_LIMITS, peerId: null,
     });
     if (reservation.status !== 'reserved') throw new Error('Expected reservation');
-    store.markSent(null, null, reservation.attemptId, 0, start);
+    store.markSent(reservation.attemptId);
 
     // One soft interval later the account is still inside the lookup interval.
     const tooSoon = store.reserveDelivery({
@@ -313,7 +312,6 @@ describe('the lookup budget', () => {
       rateClass: 'soft',
       limits: DEFAULT_LIMITS,
       peerId: '111',
-      campaign: null,
     });
     expect(tooSoon).toMatchObject({ status: 'wait', reason: 'account-rate' });
 
@@ -323,14 +321,13 @@ describe('the lookup budget', () => {
       rateClass: 'soft',
       limits: DEFAULT_LIMITS,
       peerId: '111',
-      campaign: null,
     });
     expect(afterLookupInterval.status).toBe('reserved');
     store.close();
   });
 
   test('the account-wide daily ceiling stops lookups even with lookup budget left', () => {
-    const store = new CampaignStore(temporaryDatabase());
+    const store = new DeliveryStore(temporaryDatabase());
     const limits: RateLimitPolicy = {
       soft: { minIntervalMs: 1000, dailyMax: 1 },
       cold: { minIntervalMs: 5000, dailyMax: 30 },
@@ -338,13 +335,13 @@ describe('the lookup budget', () => {
     };
     const start = 1_700_000_000_000;
     const first = store.reserveDelivery({
-      ownerId: OWNER_ID, now: start, rateClass: 'lookup', limits, peerId: null, campaign: null,
+      ownerId: OWNER_ID, now: start, rateClass: 'lookup', limits, peerId: null,
     });
     if (first.status !== 'reserved') throw new Error('Expected reservation');
-    store.markSent(null, null, first.attemptId, 0, start);
+    store.markSent(first.attemptId);
 
     const second = store.reserveDelivery({
-      ownerId: OWNER_ID, now: start + 60_000, rateClass: 'lookup', limits, peerId: null, campaign: null,
+      ownerId: OWNER_ID, now: start + 60_000, rateClass: 'lookup', limits, peerId: null,
     });
     expect(second).toEqual({ status: 'daily-limit', scope: 'account', limit: 1 });
     store.close();
@@ -663,15 +660,10 @@ test('the account status shows what the lookup budget has spent', async () => {
   clock.at = Date.now();
   await handleContactsTools('contacts_lookupPhone', { phone: NUMBER_WITH_ACCOUNT }, policy, overrides);
 
-  const manager = new CampaignManager(lookupClient().client, store, {
-    expectedOwnerId: OWNER_ID,
-    ownerUsername: 'example_owner',
-    ownerDisplayName: 'Owner',
-    maxCampaignMessages: 100,
-    limits: DEFAULT_LIMITS,
-    policy,
+  const account = new AccountStatus({
+    policy, store, limits: DEFAULT_LIMITS, expectedOwnerId: OWNER_ID, ownerUsername: 'example_owner', ownerDisplayName: 'Owner',
   });
-  const status = manager.integrityStatus();
+  const status = account.integrityStatus();
 
   // The owner cannot see his journal from the agent side, so the one status
   // tool has to carry every ceiling he is being paced against.
@@ -679,7 +671,7 @@ test('the account status shows what the lookup budget has spent', async () => {
   expect(status.lookupAttemptsLast24Hours).toBe(1);
   expect(status.attemptsLast24Hours).toBe(1);
   expect(status.coldAttemptsLast24Hours).toBe(0);
-  await manager.close();
+  store.close();
 });
 
 test('a check that would have to wait longer than the tool may reports the pace instead', async () => {
@@ -710,7 +702,7 @@ test('an account-wide stop turns the check away before Telegram is asked anythin
       throw new Error(`bypassed policy: client.${String(property)}`);
     },
   }) as unknown as TelegramClient;
-  const store = new CampaignStore(temporaryDatabase());
+  const store = new DeliveryStore(temporaryDatabase());
   const policy = new TelegramPolicy({
     client: trap,
     store,

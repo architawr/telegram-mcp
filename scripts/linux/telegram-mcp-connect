@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# One stdio MCP session with the running daemon, for an agent that cannot use
+# the tailnet address: ssh <server> telegram-mcp-connect
+set -euo pipefail
+exec runuser -u telegram-mcp -- env HOME=/opt/telegram-mcp \
+  TELEGRAM_MCP_CONFIG=/opt/telegram-mcp/config.json /opt/telegram-mcp/bin/telegram-mcp --connect

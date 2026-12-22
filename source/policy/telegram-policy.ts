@@ -1,13 +1,12 @@
-import type { TelegramClient, tl, User } from '@mtcute/bun';
+import type { InputMediaLike, TelegramClient, tl, UploadedFile, User } from '@mtcute/bun';
 import type { ConfiguredStopList, DeliveryRateClass, RateClass, RateLimitPolicy } from '../config.js';
-import { floodWaitDeadline } from '../campaign/rpc-policy.js';
+import { floodWaitDeadline } from './flood-wait.js';
 import type {
   ActionLogRecord,
   ActionLogResult,
-  CampaignDeliverySlot,
-  CampaignStore,
+  DeliveryStore,
   DeliveryReservation,
-} from '../campaign/store.js';
+} from '../store/delivery-store.js';
 import { DialogCache } from './dialog-cache.js';
 import { StopList } from './stop-list.js';
 import {
@@ -20,7 +19,6 @@ import {
   type ActionName,
   type SettingActionName,
   type SettingDetail,
-  type CampaignActionName,
   type ChatTarget,
   type LookupActionName,
   type ReadActionName,
@@ -46,7 +44,7 @@ const MAX_SETTING_PACING_WAIT_MS = 15_000;
 
 export interface TelegramPolicyOptions {
   client: TelegramClient;
-  store: CampaignStore;
+  store: DeliveryStore;
   ownerId: string;
   limits: RateLimitPolicy;
   stopList: ConfiguredStopList;
@@ -72,7 +70,7 @@ export interface ReadRequest {
 }
 
 export interface PolicyReserveRequest {
-  action: SendActionName | CampaignActionName | LookupActionName | SettingActionName;
+  action: SendActionName | LookupActionName | SettingActionName;
   target: ChatTarget;
   /**
    * Numeric peer id; the stop list and the attempt row are keyed by it. Null
@@ -80,7 +78,6 @@ export interface PolicyReserveRequest {
    */
   peerId: string | null;
   rateClass: RateClass;
-  campaign?: CampaignDeliverySlot | null | undefined;
   now?: number | undefined;
   /**
    * Metadata for the journal row a refusal writes. The caller's own input, so
@@ -89,18 +86,22 @@ export interface PolicyReserveRequest {
   detail?: Record<string, unknown> | undefined;
 }
 
+/** A file already on Telegram's servers, waiting to be sent. */
+export type OutgoingMedia = InputMediaLike;
+
 export interface SendJournalEntry {
-  action: SendActionName | CampaignActionName;
+  action: SendActionName;
   target: ChatTarget;
   rateClass: RateClass | null;
   result: ActionLogResult;
   /** Kept verbatim: this went out under the owner's name (DESIGN §9). */
   text?: string | null | undefined;
+  /** Kind, name and size of a sent file; never its content. */
+  file?: string | null | undefined;
   /** Caption of the inline button that was pressed; the click's equivalent of `text`. */
   button?: string | null | undefined;
   messageId?: number | null | undefined;
   error?: unknown;
-  campaignId?: string | null | undefined;
 }
 
 export interface PolicyLogEntry {
@@ -199,7 +200,7 @@ export class TelegramPolicy {
   onHardStop?: ((reason: string) => void) | undefined;
 
   private readonly client: TelegramClient;
-  private readonly store: CampaignStore;
+  private readonly store: DeliveryStore;
   private readonly dialogs: DialogCache;
   private readonly now: () => number;
   private dialogLookupUnavailableUntil = 0;
@@ -274,7 +275,7 @@ export class TelegramPolicy {
    * the only holder of the client (DESIGN §4.1).
    *
    * Groups and channels resolve like anything else — `messages_sendText` may
-   * write to them, unlike a campaign (DESIGN §6.4).
+   * write to them.
    */
   async resolveRecipient(lookup: string | number): Promise<ResolvedPeer> {
     this.assertTelegramRpcAllowed();
@@ -445,9 +446,9 @@ export class TelegramPolicy {
   recordSend(entry: SendJournalEntry): void {
     const detail: Record<string, unknown> = {};
     if (typeof entry.text === 'string') detail.text = entry.text.slice(0, MAX_JOURNALLED_TEXT);
+    if (typeof entry.file === 'string') detail.file = entry.file.slice(0, 300);
     if (typeof entry.button === 'string') detail.button = entry.button.slice(0, MAX_BUTTON_CAPTION);
     if (typeof entry.messageId === 'number') detail.messageId = entry.messageId;
-    if (entry.campaignId) detail.campaignId = entry.campaignId;
     if (entry.error !== undefined && entry.error !== null) detail.error = describeError(entry.error);
     this.record({
       action: entry.action,
@@ -584,7 +585,7 @@ export class TelegramPolicy {
       });
       const blockedUntil = floodWaitDeadline(error, this.now());
       if (blockedUntil !== null) {
-        this.settleFloodWait(reservation, null, error, blockedUntil);
+        this.settleFloodWait(reservation, error, blockedUntil);
       } else {
         this.store.markSettingOutcome(reservation.attemptId, 'failed', describeError(error));
       }
@@ -634,9 +635,8 @@ export class TelegramPolicy {
         );
       case 'blocked':
         return new RateLimitedError(`${reservation.reason}; nothing was changed.`);
-      default:
-        // The campaign statuses describe a job a settings write never carries.
-        return new Error(`Settings reservation returned an unexpected status: ${reservation.status}`);
+      case 'reserved':
+        return new Error('Settings reservation succeeded and was reported as refused');
     }
   }
 
@@ -654,7 +654,6 @@ export class TelegramPolicy {
       rateClass: request.rateClass,
       limits: this.limits,
       peerId: request.peerId,
-      campaign: request.campaign ?? null,
       stopListedPeerIds: this.stopList.configuredChatIds,
     });
 
@@ -688,7 +687,33 @@ export class TelegramPolicy {
   }
 
   /**
-   * The only outbound Telegram call in the runtime. It must follow `reserve`
+   * Puts a file on Telegram's servers. Nobody sees it until it is sent, so it
+   * spends no delivery budget; the hard stops still apply.
+   */
+  async uploadOutgoing(filePath: string, details: { fileName: string; fileMime: string }): Promise<UploadedFile> {
+    this.assertTelegramRpcAllowed();
+    try {
+      // A stream, not the file: mtcute takes the name of a file from the disk,
+      // where it is a random id, and ignores the one given here.
+      const file = Bun.file(filePath);
+      return await this.client.uploadFile({ file: file.stream(), fileSize: file.size, ...details });
+    } catch (error) {
+      this.captureFloodWait(error);
+      throw error;
+    }
+  }
+
+  /** Sends an uploaded file. The same rule as text: straight after `reserve`. */
+  sendReservedMedia(
+    peerId: number,
+    media: OutgoingMedia,
+    options: { abortSignal?: AbortSignal } = {},
+  ): Promise<{ id: number }> {
+    return this.client.sendMedia(peerId, media, options) as unknown as Promise<{ id: number }>;
+  }
+
+  /**
+   * Sends text. It must follow `reserve`
    * immediately; a link preview is never attached because its content is not
    * part of what the owner approved.
    */
@@ -723,25 +748,16 @@ export class TelegramPolicy {
       }));
   }
 
-  settleSent(
-    reservation: { attemptId: number },
-    campaign: CampaignDeliverySlot | null,
-    telegramMessageId: number,
-    sentAt = this.now(),
-  ): void {
-    this.store.markSent(campaign?.id ?? null, campaign?.ordinal ?? null, reservation.attemptId, telegramMessageId, sentAt);
+  settleSent(reservation: { attemptId: number }): void {
+    this.store.markSent(reservation.attemptId);
   }
 
   settleFailed(
     reservation: { attemptId: number },
-    campaign: CampaignDeliverySlot | null,
     error: unknown,
   ): void {
-    this.store.markDeliveryError(
-      campaign?.id ?? null,
-      campaign?.ordinal ?? null,
+    this.store.markFailed(
       reservation.attemptId,
-      'failed',
       describeError(error),
     );
   }
@@ -752,13 +768,10 @@ export class TelegramPolicy {
    */
   settleAmbiguous(
     reservation: { attemptId: number },
-    campaign: CampaignDeliverySlot | null,
     error: unknown,
   ): void {
     this.store.applyAmbiguousGlobalStop(
       this.ownerId,
-      campaign?.id ?? null,
-      campaign?.ordinal ?? null,
       reservation.attemptId,
       describeError(error),
     );
@@ -782,14 +795,11 @@ export class TelegramPolicy {
 
   settleFloodWait(
     reservation: { attemptId: number },
-    campaign: CampaignDeliverySlot | null,
     error: unknown,
     blockedUntil: number,
   ): void {
     this.store.applyFloodWait(
       this.ownerId,
-      campaign?.id ?? null,
-      campaign?.ordinal ?? null,
       reservation.attemptId,
       describeError(error),
       blockedUntil,

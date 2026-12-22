@@ -3,22 +3,6 @@ import { Database } from 'bun:sqlite';
 import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { RateClass, RateLimitPolicy } from '../config.js';
-import type {
-  CampaignJobRecord,
-  CampaignManifest,
-  CampaignRecord,
-  CampaignState,
-  JobState,
-} from './types.js';
-
-type CountRow = { state: JobState; count: number };
-
-/** Campaign work item this reservation belongs to; absent for a single delivery. */
-export interface CampaignDeliverySlot {
-  id: string;
-  ordinal: number;
-}
-
 /**
  * Everything one atomic delivery reservation needs. The request carries the
  * pace class because classification is a Telegram question answered above this
@@ -29,9 +13,8 @@ export interface DeliveryReservationRequest {
   now: number;
   rateClass: RateClass;
   limits: RateLimitPolicy;
-  /** Numeric peer id of the recipient; null only when the campaign row supplies it. */
+  /** Numeric peer id of the recipient; null for a phone check, which has none yet. */
   peerId: string | null;
-  campaign: CampaignDeliverySlot | null;
   /**
    * Config-side stop list, merged with `suppressed_recipients` inside the
    * transaction so both halves are checked against the same snapshot.
@@ -40,15 +23,12 @@ export interface DeliveryReservationRequest {
 }
 
 export type DeliveryReservation =
-  | { status: 'reserved'; job: CampaignJobRecord | null; attemptId: number; attemptedAt: number }
-  | { status: 'wait'; waitMs: number; reason: 'account-rate' | 'campaign-rate' | 'in-flight' }
+  | { status: 'reserved'; attemptId: number; attemptedAt: number }
+  | { status: 'wait'; waitMs: number; reason: 'account-rate' | 'in-flight' }
   | { status: 'blocked'; blockedUntil: number; reason: string }
   /** `account` is the ceiling every class shares; the rest are class ceilings. */
   | { status: 'daily-limit'; scope: 'account' | 'cold' | 'lookup' | 'settings'; limit: number }
-  | { status: 'expired' }
-  | { status: 'suppressed' }
-  | { status: 'not-running' }
-  | { status: 'stale-job' };
+  | { status: 'suppressed' };
 
 /**
  * Outcome vocabulary of `action_log`, enforced by a CHECK constraint.
@@ -98,9 +78,9 @@ const ACTION_LOG_COLUMNS = `
 
 const ACTION_LOG_FIELDS = 'id, owner_id, at, action, chat_id, chat_label, rate_class, result, detail';
 
-// campaign_id/ordinal are nullable: an attempt may belong to a single delivery
-// that no campaign row describes, or to a phone lookup that delivers nothing at
-// all. rate_class records which ceiling and which interval it consumed.
+// campaign_id/ordinal are written by no build since 4.0, which removed campaigns.
+// They stay so that the attempts older builds recorded survive every migration
+// unchanged. rate_class records which ceiling and which interval was consumed.
 const DELIVERY_ATTEMPT_COLUMNS = `
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         owner_id TEXT NOT NULL,
@@ -158,7 +138,16 @@ type ControlRow = {
   restart_reason: string | null;
 };
 
-export class CampaignStore {
+/**
+ * The durable half of account safety: pacing, daily ceilings, hard stops, the
+ * opt-out table and the owner's journal.
+ *
+ * The file is still called `campaigns.sqlite`, and a database written before
+ * 4.0 may still hold `campaigns` and `campaign_jobs`. Both are left exactly as
+ * they are: they are the owner's record of what was sent, and nothing reads,
+ * resumes or deletes them any more.
+ */
+export class DeliveryStore {
   private readonly db: Database;
 
   constructor(databasePath: string) {
@@ -166,23 +155,23 @@ export class CampaignStore {
     mkdirSync(parent, { recursive: true, mode: 0o700 });
     const parentStat = lstatSync(parent);
     if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
-      throw new Error('Campaign state directory must be a real directory, not a symlink');
+      throw new Error('State directory must be a real directory, not a symlink');
     }
     if (ENFORCES_POSIX_MODES && typeof process.getuid === 'function' && parentStat.uid !== process.getuid()) {
-      throw new Error('Campaign state directory must be owned by the current user');
+      throw new Error('State directory must be owned by the current user');
     }
     chmodSync(parent, 0o700);
 
     if (existsSync(databasePath)) {
       const databaseStat = lstatSync(databasePath);
       if (!databaseStat.isFile() || databaseStat.isSymbolicLink()) {
-        throw new Error('Campaign database must be a regular file, not a symlink');
+        throw new Error('State database must be a regular file, not a symlink');
       }
       if (ENFORCES_POSIX_MODES && typeof process.getuid === 'function' && databaseStat.uid !== process.getuid()) {
-        throw new Error('Campaign database must be owned by the current user');
+        throw new Error('State database must be owned by the current user');
       }
       if (ENFORCES_POSIX_MODES && (databaseStat.mode & 0o077) !== 0) {
-        throw new Error('Campaign database must not be accessible by group or other users');
+        throw new Error('State database must not be accessible by group or other users');
       }
     }
 
@@ -197,53 +186,6 @@ export class CampaignStore {
   }
 
   private createSchema(): void {
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS campaigns (
-        id TEXT PRIMARY KEY,
-        owner_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        purpose TEXT NOT NULL,
-        consent_basis TEXT NOT NULL,
-        manifest_hash TEXT NOT NULL,
-        state TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        authorized_at INTEGER,
-        expires_at INTEGER,
-        expires_in_minutes INTEGER NOT NULL,
-        min_interval_ms INTEGER NOT NULL,
-        max_consecutive_failures INTEGER NOT NULL,
-        total_jobs INTEGER NOT NULL,
-        stop_reason TEXT
-      ) STRICT
-    `);
-    this.db.run(`
-      CREATE TABLE IF NOT EXISTS campaign_jobs (
-        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-        ordinal INTEGER NOT NULL,
-        peer_id TEXT NOT NULL,
-        username TEXT,
-        display_name TEXT NOT NULL,
-        reference TEXT,
-        text TEXT NOT NULL,
-        payload_hash TEXT NOT NULL,
-        is_bot INTEGER NOT NULL DEFAULT 0 CHECK (is_bot IN (0, 1)),
-        state TEXT NOT NULL,
-        telegram_message_id INTEGER,
-        attempted_at INTEGER,
-        sent_at INTEGER,
-        error TEXT,
-        PRIMARY KEY (campaign_id, ordinal),
-        UNIQUE (campaign_id, peer_id)
-      ) STRICT
-    `);
-    // Stage 5 froze the pace class per job. A database written before it has no
-    // such column; the default matches how those rows were always treated.
-    const jobColumns = new Set(
-      this.db.query<{ name: string }, []>('PRAGMA table_info(campaign_jobs)').all().map((column) => column.name),
-    );
-    if (!jobColumns.has('is_bot')) {
-      this.db.run('ALTER TABLE campaign_jobs ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0');
-    }
     this.db.run(`
       CREATE TABLE IF NOT EXISTS suppressed_recipients (
         owner_id TEXT NOT NULL,
@@ -281,28 +223,8 @@ export class CampaignStore {
     if (!controlColumns.has('restart_reason')) {
       this.db.run('ALTER TABLE delivery_control ADD COLUMN restart_reason TEXT');
     }
-    this.db.run('CREATE INDEX IF NOT EXISTS idx_campaign_jobs_state ON campaign_jobs(campaign_id, state, ordinal)');
-    this.db.run('CREATE INDEX IF NOT EXISTS idx_campaign_jobs_attempted ON campaign_jobs(attempted_at)');
     this.db.run('CREATE INDEX IF NOT EXISTS idx_delivery_attempts_owner_time ON delivery_attempts(owner_id, attempted_at)');
-    this.db.run('CREATE INDEX IF NOT EXISTS idx_delivery_attempts_campaign ON delivery_attempts(campaign_id, attempted_at)');
     this.db.run('CREATE INDEX IF NOT EXISTS idx_action_log_owner_time ON action_log(owner_id, at)');
-
-    // Preserve attempts made by an earlier v3 build when upgrading its schema.
-    this.db.run(`
-      INSERT INTO delivery_attempts(owner_id, campaign_id, ordinal, peer_id, attempted_at, outcome, error)
-      SELECT c.owner_id, j.campaign_id, j.ordinal, j.peer_id, j.attempted_at,
-             CASE WHEN j.state = 'sending' THEN 'ambiguous' ELSE j.state END,
-             j.error
-      FROM campaign_jobs j
-      JOIN campaigns c ON c.id = j.campaign_id
-      WHERE j.attempted_at IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM delivery_attempts a
-          WHERE a.campaign_id = j.campaign_id
-            AND a.ordinal = j.ordinal
-            AND a.attempted_at = j.attempted_at
-        )
-    `);
   }
 
   /**
@@ -417,13 +339,7 @@ export class CampaignStore {
   }
 
   private recoverInterruptedWork(): void {
-    const now = Date.now();
     const recover = this.db.transaction(() => {
-      this.db.run(
-        `UPDATE campaign_jobs
-         SET state = 'ambiguous', error = COALESCE(error, 'Process stopped while delivery outcome was unknown')
-         WHERE state = 'sending'`,
-      );
       this.db.run(
         `UPDATE delivery_attempts
          SET outcome = 'ambiguous', error = COALESCE(error, 'Process stopped while delivery outcome was unknown')
@@ -433,182 +349,23 @@ export class CampaignStore {
         `UPDATE delivery_control
          SET in_flight_attempt_id = NULL, restart_required = 0, restart_reason = NULL`,
       );
-      this.db.run(
-        `UPDATE campaigns
-         SET state = 'paused', stop_reason = 'Process restarted; a new owner authorization is required'
-         WHERE state = 'running'`,
-      );
-      this.db.run(
-        `UPDATE campaigns
-         SET state = 'expired', stop_reason = 'Campaign authorization expired'
-         WHERE state IN ('prepared', 'paused') AND expires_at IS NOT NULL AND expires_at <= ?`,
-        [now],
-      );
     });
     recover.immediate();
   }
 
-  createCampaign(id: string, manifest: CampaignManifest, manifestHash: string): void {
-    const createdAt = Date.now();
-    const insertCampaign = this.db.query(`
-      INSERT INTO campaigns (
-        id, owner_id, name, purpose, consent_basis, manifest_hash, state,
-        created_at, expires_in_minutes, min_interval_ms,
-        max_consecutive_failures, total_jobs
-      ) VALUES (?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?, ?)
-    `);
-    const insertJob = this.db.query(`
-      INSERT INTO campaign_jobs (
-        campaign_id, ordinal, peer_id, username, display_name, reference,
-        text, payload_hash, is_bot, state
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-    `);
-
-    const create = this.db.transaction(() => {
-      insertCampaign.run(
-        id,
-        manifest.ownerId,
-        manifest.name,
-        manifest.purpose,
-        manifest.consentBasis,
-        manifestHash,
-        createdAt,
-        manifest.expiresInMinutes,
-        manifest.minIntervalMs,
-        manifest.maxConsecutiveFailures,
-        manifest.jobs.length,
-      );
-      for (const job of manifest.jobs) {
-        insertJob.run(
-          id,
-          job.ordinal,
-          job.peerId,
-          job.username,
-          job.displayName,
-          job.reference,
-          job.text,
-          job.payloadHash,
-          job.isBot ? 1 : 0,
-        );
-      }
-    });
-    create.immediate();
-  }
-
-  getCampaign(id: string): CampaignRecord | null {
-    return this.db.query<CampaignRecord, [string]>('SELECT * FROM campaigns WHERE id = ?').get(id);
-  }
-
-  getJobs(id: string): CampaignJobRecord[] {
-    return this.db
-      .query<CampaignJobRecord, [string]>('SELECT * FROM campaign_jobs WHERE campaign_id = ? ORDER BY ordinal')
-      .all(id);
-  }
-
-  getNextPendingJob(id: string): CampaignJobRecord | null {
-    return this.db
-      .query<CampaignJobRecord, [string]>(
-        `SELECT * FROM campaign_jobs WHERE campaign_id = ? AND state = 'pending' ORDER BY ordinal LIMIT 1`,
-      )
-      .get(id);
-  }
-
-  reconstructManifest(id: string): CampaignManifest | null {
-    const campaign = this.getCampaign(id);
-    if (!campaign) return null;
-    const jobs = this.getJobs(id);
-    return {
-      ownerId: campaign.owner_id,
-      name: campaign.name,
-      purpose: campaign.purpose,
-      consentBasis: campaign.consent_basis,
-      expiresInMinutes: campaign.expires_in_minutes,
-      minIntervalMs: campaign.min_interval_ms,
-      maxConsecutiveFailures: campaign.max_consecutive_failures,
-      jobs: jobs.map((job) => ({
-        ordinal: job.ordinal,
-        peerId: job.peer_id,
-        username: job.username,
-        displayName: job.display_name,
-        reference: job.reference,
-        text: job.text,
-        payloadHash: job.payload_hash,
-        isBot: job.is_bot === 1,
-      })),
-    };
-  }
-
-  authorizeAndStart(id: string, authorizedAt: number, expiresAt: number): void {
-    const result = this.db.run(
-      `UPDATE campaigns
-       SET state = 'running', authorized_at = ?, expires_at = ?, stop_reason = NULL
-       WHERE id = ? AND state IN ('prepared', 'paused')`,
-      [authorizedAt, expiresAt, id],
-    );
-    if (result.changes !== 1) {
-      throw new Error('Campaign is not in a state that can be authorized');
-    }
-  }
-
-  setCampaignState(id: string, state: CampaignState, reason: string | null): void {
-    this.db.run('UPDATE campaigns SET state = ?, stop_reason = ? WHERE id = ?', [state, reason, id]);
-  }
-
-  pauseAllRunning(ownerId: string, reason: string): void {
-    this.db.run(
-      `UPDATE campaigns SET state = 'paused', stop_reason = ? WHERE owner_id = ? AND state = 'running'`,
-      [reason.slice(0, 500), ownerId],
-    );
-  }
-
   /**
-   * The single immediate transaction every Telegram delivery goes through, be
-   * it a campaign job or a one-off message. It atomically rechecks the stop
-   * list, the account-wide hard stops, the pace interval, the two daily
-   * ceilings and — for campaign work — the campaign state, expiry and job
-   * state, and reserves the attempt.
+   * The single immediate transaction every Telegram delivery goes through.
+   * It atomically rechecks the stop list, the account-wide hard stops, the pace
+   * interval and the two daily ceilings, and reserves the attempt.
    *
    * The caller must issue the Telegram request with no `await` between this
    * call and the send: `in_flight_attempt_id` is what makes a double delivery
    * impossible, and it is only meaningful while nothing else can interleave.
    */
   reserveDelivery(request: DeliveryReservationRequest): DeliveryReservation {
-    const { ownerId, now, rateClass, limits, campaign } = request;
+    const { ownerId, now, rateClass, limits, peerId } = request;
     const reserve = this.db.transaction((): DeliveryReservation => {
-      let job: CampaignJobRecord | null = null;
-      let campaignDeadline: number | null = null;
-      let campaignInterval = 0;
-      let peerId = request.peerId;
-
-      if (campaign) {
-        const campaignRow = this.db.query<{
-          owner_id: string;
-          state: CampaignState;
-          expires_at: number | null;
-          min_interval_ms: number;
-        }, [string]>(
-          'SELECT owner_id, state, expires_at, min_interval_ms FROM campaigns WHERE id = ?',
-        ).get(campaign.id);
-        if (!campaignRow || campaignRow.owner_id !== ownerId || campaignRow.state !== 'running') {
-          return { status: 'not-running' };
-        }
-        if (campaignRow.expires_at === null || campaignRow.expires_at <= now) {
-          return { status: 'expired' };
-        }
-        campaignDeadline = campaignRow.expires_at;
-        campaignInterval = campaignRow.min_interval_ms;
-
-        job = this.db.query<CampaignJobRecord, [string, number]>(
-          'SELECT * FROM campaign_jobs WHERE campaign_id = ? AND ordinal = ?',
-        ).get(campaign.id, campaign.ordinal);
-        if (!job || job.state !== 'pending') return { status: 'stale-job' };
-        peerId = job.peer_id;
-      }
-
       if (peerId !== null && this.isStopped(ownerId, peerId, request.stopListedPeerIds)) {
-        if (campaign) {
-          this.markSuppressed(campaign.id, campaign.ordinal, 'Recipient is present in the owner stop list');
-        }
         return { status: 'suppressed' };
       }
 
@@ -636,22 +393,10 @@ export class CampaignStore {
       }
 
       // One account-wide interval, already carrying the class of whatever was
-      // sent last; a campaign may additionally pace itself more slowly.
-      const campaignLast = campaign
-        ? this.db.query<{ attempted_at: number | null }, [string]>(
-            'SELECT MAX(attempted_at) AS attempted_at FROM delivery_attempts WHERE campaign_id = ?',
-          ).get(campaign.id)?.attempted_at ?? null
-        : null;
-      const accountNext = control?.next_attempt_at ?? 0;
-      const campaignNext = campaignLast === null ? 0 : campaignLast + campaignInterval;
-      const earliestAttempt = Math.max(accountNext, campaignNext);
+      // sent last.
+      const earliestAttempt = control?.next_attempt_at ?? 0;
       if (earliestAttempt > now) {
-        const bounded = campaignDeadline === null ? earliestAttempt : Math.min(earliestAttempt, campaignDeadline);
-        return {
-          status: 'wait',
-          waitMs: Math.max(1, bounded - now),
-          reason: accountNext >= campaignNext ? 'account-rate' : 'campaign-rate',
-        };
+        return { status: 'wait', waitMs: Math.max(1, earliestAttempt - now), reason: 'account-rate' };
       }
 
       // Two counters, and anything that is not `soft` increases both: its own
@@ -674,20 +419,10 @@ export class CampaignStore {
         }
       }
 
-      if (campaign) {
-        const changed = this.db.run(
-          `UPDATE campaign_jobs
-           SET state = 'sending', attempted_at = ?, error = NULL
-           WHERE campaign_id = ? AND ordinal = ? AND state = 'pending'`,
-          [now, campaign.id, campaign.ordinal],
-        );
-        if (changed.changes !== 1) return { status: 'stale-job' };
-      }
-
       const attempt = this.db.run(
-        `INSERT INTO delivery_attempts(owner_id, campaign_id, ordinal, peer_id, rate_class, attempted_at, outcome)
-         VALUES (?, ?, ?, ?, ?, ?, 'sending')`,
-        [ownerId, campaign?.id ?? null, campaign?.ordinal ?? null, peerId, rateClass, now],
+        `INSERT INTO delivery_attempts(owner_id, peer_id, rate_class, attempted_at, outcome)
+         VALUES (?, ?, ?, ?, 'sending')`,
+        [ownerId, peerId, rateClass, now],
       );
       const attemptId = Number(attempt.lastInsertRowid);
       this.db.run(
@@ -701,68 +436,25 @@ export class CampaignStore {
            in_flight_attempt_id = excluded.in_flight_attempt_id`,
         [ownerId, now + limits[rateClass].minIntervalMs, attemptId],
       );
-      return { status: 'reserved', job, attemptId, attemptedAt: now };
+      return { status: 'reserved', attemptId, attemptedAt: now };
     });
     return reserve.immediate();
   }
 
-  // Test/recovery helper retained for explicit crash-state simulation.
-  markSending(id: string, ordinal: number, attemptedAt: number): boolean {
-    const result = this.db.run(
-      `UPDATE campaign_jobs
-       SET state = 'sending', attempted_at = ?, error = NULL
-       WHERE campaign_id = ? AND ordinal = ? AND state = 'pending'`,
-      [attemptedAt, id, ordinal],
-    );
-    return result.changes === 1;
+  markSent(attemptId: number): void {
+    this.settleAttempt(attemptId, 'sent', null);
   }
 
-  markSent(
-    id: string | null,
-    ordinal: number | null,
-    attemptId: number,
-    telegramMessageId: number,
-    sentAt: number,
-  ): void {
-    const complete = this.db.transaction(() => {
-      if (id !== null && ordinal !== null) {
-        this.db.run(
-          `UPDATE campaign_jobs
-           SET state = 'sent', telegram_message_id = ?, sent_at = ?, error = NULL
-           WHERE campaign_id = ? AND ordinal = ? AND state = 'sending'`,
-          [telegramMessageId, sentAt, id, ordinal],
-        );
-      }
-      this.db.run(
-        `UPDATE delivery_attempts SET outcome = 'sent', error = NULL WHERE id = ? AND outcome = 'sending'`,
-        [attemptId],
-      );
-      this.db.run(
-        'UPDATE delivery_control SET in_flight_attempt_id = NULL WHERE in_flight_attempt_id = ?',
-        [attemptId],
-      );
-    });
-    complete.immediate();
+  /** Telegram definitively refused the request, so nothing was delivered. */
+  markFailed(attemptId: number, error: string): void {
+    this.settleAttempt(attemptId, 'failed', error);
   }
 
-  markDeliveryError(
-    id: string | null,
-    ordinal: number | null,
-    attemptId: number,
-    state: 'failed' | 'ambiguous',
-    error: string,
-  ): void {
+  private settleAttempt(attemptId: number, outcome: string, error: string | null): void {
     const finish = this.db.transaction(() => {
-      if (id !== null && ordinal !== null) {
-        this.db.run(
-          `UPDATE campaign_jobs SET state = ?, error = ?
-           WHERE campaign_id = ? AND ordinal = ? AND state = 'sending'`,
-          [state, error.slice(0, 500), id, ordinal],
-        );
-      }
       this.db.run(
         `UPDATE delivery_attempts SET outcome = ?, error = ? WHERE id = ? AND outcome = 'sending'`,
-        [state, error.slice(0, 500), attemptId],
+        [outcome, error === null ? null : error.slice(0, 500), attemptId],
       );
       this.db.run(
         'UPDATE delivery_control SET in_flight_attempt_id = NULL WHERE in_flight_attempt_id = ?',
@@ -773,60 +465,31 @@ export class CampaignStore {
   }
 
   /**
-   * Settles an attempt that carried no campaign job and no message of its own:
+   * Settles an attempt that carried no message of its own:
    * a phone check. The outcome records what the check answered and never who it
    * found — a display name is somebody else's data (DESIGN §9).
    */
   markLookupOutcome(attemptId: number, outcome: 'resolved' | 'absent' | 'failed', error: string | null): void {
-    const finish = this.db.transaction(() => {
-      this.db.run(
-        `UPDATE delivery_attempts SET outcome = ?, error = ? WHERE id = ? AND outcome = 'sending'`,
-        [outcome, error === null ? null : error.slice(0, 500), attemptId],
-      );
-      this.db.run(
-        'UPDATE delivery_control SET in_flight_attempt_id = NULL WHERE in_flight_attempt_id = ?',
-        [attemptId],
-      );
-    });
-    finish.immediate();
+    this.settleAttempt(attemptId, outcome, error);
   }
 
   /**
    * Settles an attempt that changed a folder or a mute setting. Like a lookup it
-   * carried no job and no message; unlike a send, an unknown failure leaves
+   * carried no message; unlike a send, an unknown failure leaves
    * nothing half-delivered, so it never needs a restart to clear.
    */
   markSettingOutcome(attemptId: number, outcome: 'applied' | 'failed', error: string | null): void {
-    const finish = this.db.transaction(() => {
-      this.db.run(
-        `UPDATE delivery_attempts SET outcome = ?, error = ? WHERE id = ? AND outcome = 'sending'`,
-        [outcome, error === null ? null : error.slice(0, 500), attemptId],
-      );
-      this.db.run(
-        'UPDATE delivery_control SET in_flight_attempt_id = NULL WHERE in_flight_attempt_id = ?',
-        [attemptId],
-      );
-    });
-    finish.immediate();
+    this.settleAttempt(attemptId, outcome, error);
   }
 
   applyFloodWait(
     ownerId: string,
-    campaignId: string | null,
-    ordinal: number | null,
     attemptId: number,
     error: string,
     blockedUntil: number,
   ): void {
     const reason = `Telegram FLOOD_WAIT is active until ${new Date(blockedUntil).toISOString()}`;
     const pause = this.db.transaction(() => {
-      if (campaignId !== null && ordinal !== null) {
-        this.db.run(
-          `UPDATE campaign_jobs SET state = 'pending', error = ?
-           WHERE campaign_id = ? AND ordinal = ? AND state = 'sending'`,
-          [error.slice(0, 500), campaignId, ordinal],
-        );
-      }
       this.db.run(
         `UPDATE delivery_attempts SET outcome = 'flood_wait', error = ?
          WHERE id = ? AND outcome = 'sending'`,
@@ -842,11 +505,6 @@ export class CampaignStore {
            block_reason = excluded.block_reason,
            in_flight_attempt_id = NULL`,
         [ownerId, blockedUntil, blockedUntil, reason],
-      );
-      this.db.run(
-        `UPDATE campaigns SET state = 'paused', stop_reason = ?
-         WHERE owner_id = ? AND state = 'running'`,
-        [reason, ownerId],
       );
     });
     pause.immediate();
@@ -865,31 +523,17 @@ export class CampaignStore {
            block_reason = excluded.block_reason`,
         [ownerId, blockedUntil, blockedUntil, `${reason}: ${error.slice(0, 300)}`],
       );
-      this.db.run(
-        `UPDATE campaigns SET state = 'paused', stop_reason = ?
-         WHERE owner_id = ? AND state = 'running'`,
-        [reason, ownerId],
-      );
     });
     pause.immediate();
   }
 
   applyAmbiguousGlobalStop(
     ownerId: string,
-    campaignId: string | null,
-    ordinal: number | null,
     attemptId: number,
     error: string,
   ): void {
     const reason = 'An in-flight Telegram delivery has an ambiguous outcome; restart Telegram MCP before any new authorization';
     const pause = this.db.transaction(() => {
-      if (campaignId !== null && ordinal !== null) {
-        this.db.run(
-          `UPDATE campaign_jobs SET state = 'ambiguous', error = ?
-           WHERE campaign_id = ? AND ordinal = ? AND state = 'sending'`,
-          [error.slice(0, 500), campaignId, ordinal],
-        );
-      }
       this.db.run(
         `UPDATE delivery_attempts SET outcome = 'ambiguous', error = ?
          WHERE id = ? AND outcome = 'sending'`,
@@ -906,21 +550,8 @@ export class CampaignStore {
            restart_reason = excluded.restart_reason`,
         [ownerId, reason],
       );
-      this.db.run(
-        `UPDATE campaigns SET state = 'paused', stop_reason = ?
-         WHERE owner_id = ? AND state = 'running'`,
-        [reason, ownerId],
-      );
     });
     pause.immediate();
-  }
-
-  markSuppressed(id: string, ordinal: number, reason: string): void {
-    this.db.run(
-      `UPDATE campaign_jobs SET state = 'suppressed', error = ?
-       WHERE campaign_id = ? AND ordinal = ? AND state = 'pending'`,
-      [reason.slice(0, 500), id, ordinal],
-    );
   }
 
   /**
@@ -944,9 +575,8 @@ export class CampaignStore {
   }
 
   /**
-   * Writes a row into `suppressed_recipients`. Since stage 5 no tool reaches
-   * this: `campaign_suppress_recipient` is gone, and the owner maintains his
-   * stop list in config.json by hand. The rows that already exist keep being
+   * Writes a row into `suppressed_recipients`. No tool reaches this:
+   * the owner maintains his stop list in config.json by hand. The rows that already exist keep being
    * honoured by `isStopped`, so the table stays and so does the only way to
    * add to it — the owner, with a SQLite client.
    */
@@ -957,17 +587,6 @@ export class CampaignStore {
        ON CONFLICT(owner_id, peer_id) DO UPDATE SET reason = excluded.reason, created_at = excluded.created_at`,
       [ownerId, peerId, reason.slice(0, 500), Date.now()],
     );
-  }
-
-  cancelPending(id: string, reason: string): void {
-    const cancel = this.db.transaction(() => {
-      this.db.run(
-        `UPDATE campaign_jobs SET state = 'cancelled', error = ? WHERE campaign_id = ? AND state = 'pending'`,
-        [reason.slice(0, 500), id],
-      );
-      this.setCampaignState(id, 'cancelled', reason);
-    });
-    cancel.immediate();
   }
 
   countAttemptedSince(timestamp: number, ownerId?: string, rateClass?: RateClass): number {
@@ -1037,35 +656,6 @@ export class CampaignStore {
       restartRequired: row?.restart_required === 1,
       restartReason: row?.restart_reason ?? null,
     };
-  }
-
-  countActiveCampaigns(): number {
-    const row = this.db
-      .query<{ count: number }, []>(
-        `SELECT COUNT(*) AS count FROM campaigns WHERE state IN ('prepared', 'running', 'paused')`,
-      )
-      .get();
-    return row?.count ?? 0;
-  }
-
-  getCounts(id: string): Record<string, number> {
-    const result: Record<string, number> = {};
-    const rows = this.db
-      .query<CountRow, [string]>('SELECT state, COUNT(*) AS count FROM campaign_jobs WHERE campaign_id = ? GROUP BY state')
-      .all(id);
-    for (const row of rows) result[row.state] = row.count;
-    return result;
-  }
-
-  getRecentOutcomes(id: string, limit = 10): Array<Record<string, unknown>> {
-    return this.db.query<Record<string, unknown>, [string, number]>(
-      `SELECT ordinal, peer_id AS peerId, username, display_name AS displayName,
-              state, telegram_message_id AS telegramMessageId, attempted_at AS attemptedAt,
-              sent_at AS sentAt, error
-       FROM campaign_jobs
-       WHERE campaign_id = ? AND state <> 'pending'
-       ORDER BY COALESCE(sent_at, attempted_at, ordinal) DESC LIMIT ?`,
-    ).all(id, limit);
   }
 
   integrityCheck(): string {

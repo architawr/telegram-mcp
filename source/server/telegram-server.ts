@@ -5,23 +5,29 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as env from '../env.js';
 import { createMcpServer, RuntimeUnavailableError, type TelegramRuntime } from './mcp-endpoint.js';
-import { CampaignManager } from '../campaign/campaign-manager.js';
-import { CampaignStore } from '../campaign/store.js';
-import { floodWaitDeadline, rawFloodWaitDeadline } from '../campaign/rpc-policy.js';
+import { MediaStore, type MediaAccess } from '../media/media-store.js';
+import { DeliveryStore } from '../store/delivery-store.js';
+import { AccountStatus } from '../policy/account-status.js';
+import { floodWaitDeadline, rawFloodWaitDeadline } from '../policy/flood-wait.js';
 import { TelegramPolicy } from '../policy/telegram-policy.js';
 import { SingletonLock } from './singleton-lock.js';
 import { hardenedTelegramClientPolicy } from './rpc-middlewares.js';
 
+/** Attachments live beside the journal. */
+export function localMedia(publicUrl: string | null = null): MediaAccess {
+  return { store: new MediaStore(path.join(env.STATE_PATH, 'media')), publicUrl };
+}
+
 /** The directory whose singleton lock guards the Telegram session. */
 export function canonicalSessionDirectory(): string {
   // The lock follows the canonical Telegram session directory, not the
-  // configurable campaign-state path, so changing statePath cannot bypass it.
+  // configurable state path, so changing statePath cannot bypass it.
   return fs.realpathSync(path.dirname(env.SESSION_PATH));
 }
 
 /**
- * The connected Telegram account: client, durable store, policy layer and
- * campaign manager. It does not take the singleton lock itself — whoever owns
+ * The connected Telegram account: client, durable store and policy
+ * layer. It does not take the singleton lock itself — whoever owns
  * the process (stdio server or daemon) must hold it for the whole lifetime of
  * the process before calling start().
  */
@@ -30,18 +36,21 @@ export class TelegramCore implements TelegramRuntime {
 
   private constructor(
     private readonly telegramClient: TelegramClient,
-    readonly campaignManager: CampaignManager,
+    private readonly store: DeliveryStore,
+    readonly account: AccountStatus,
     readonly policy: TelegramPolicy,
+    readonly media: MediaAccess,
     readonly username: string,
   ) {}
 
-  static async start(): Promise<TelegramCore> {
+  static async start(media: MediaAccess): Promise<TelegramCore> {
     // Consult the durable account-wide control before connect/getMe. Restarting
     // the process must not generate another Telegram RPC during FLOOD_WAIT.
-    const campaignStore = new CampaignStore(path.join(env.STATE_PATH, 'campaigns.sqlite'));
-    const startupControl = campaignStore.getGlobalDeliveryControl(env.OWNER_ID);
+    // The file name predates 4.0; renaming it would orphan the owner's journal.
+    const store = new DeliveryStore(path.join(env.STATE_PATH, 'campaigns.sqlite'));
+    const startupControl = store.getGlobalDeliveryControl(env.OWNER_ID);
     if (startupControl.blockedUntil > Date.now()) {
-      campaignStore.close();
+      store.close();
       throw new FloodWaitStartupError(
         `${startupControl.blockReason || 'Telegram account RPCs are temporarily blocked'}; refusing to connect until ${new Date(startupControl.blockedUntil).toISOString()}`,
         startupControl.blockedUntil,
@@ -57,7 +66,7 @@ export class TelegramCore implements TelegramRuntime {
       apiHash: env.API_HASH,
       storage: env.SESSION_PATH,
       logLevel: 0,
-      // Delivery policy belongs to CampaignManager. Automatic retries would
+      // Delivery policy belongs to TelegramPolicy. Automatic retries would
       // hide FLOOD_WAIT from its persistent account-wide hard stop and could
       // keep an ambiguous request alive after our timeout.
       ...hardenedTelegramClientPolicy((errorCode, errorMessage) => {
@@ -68,7 +77,7 @@ export class TelegramCore implements TelegramRuntime {
           if (policy) {
             policy.applyObservedFloodWait(message, blockedUntil);
           } else {
-            campaignStore.applyGlobalFloodWait(env.OWNER_ID, message, blockedUntil);
+            store.applyGlobalFloodWait(env.OWNER_ID, message, blockedUntil);
           }
         } catch (observerError) {
           console.error('TELEGRAM_MCP: failed to persist observed FLOOD_WAIT:', observerError);
@@ -85,7 +94,7 @@ export class TelegramCore implements TelegramRuntime {
     // Telegram past it (DESIGN §4.1).
     policy = new TelegramPolicy({
       client: telegramClient,
-      store: campaignStore,
+      store,
       ownerId: env.OWNER_ID,
       limits: env.LIMITS,
       stopList: env.STOP_LIST,
@@ -107,10 +116,10 @@ export class TelegramCore implements TelegramRuntime {
       const blockedUntil = floodWaitDeadline(error);
       if (blockedUntil !== null) {
         const message = error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500);
-        campaignStore.applyGlobalFloodWait(env.OWNER_ID, message, blockedUntil);
+        store.applyGlobalFloodWait(env.OWNER_ID, message, blockedUntil);
       }
       storeOpen = false;
-      campaignStore.close();
+      store.close();
       try {
         await telegramClient.disconnect();
       } catch {}
@@ -122,28 +131,24 @@ export class TelegramCore implements TelegramRuntime {
       }
       throw error;
     }
-    const campaignManager = new CampaignManager(
-      telegramClient,
-      campaignStore,
-      {
-        expectedOwnerId: env.OWNER_ID,
-        ownerUsername: user.username || null,
-        ownerDisplayName: user.displayName || null,
-        maxCampaignMessages: env.LIMITS.maxCampaignRecipients,
-        limits: env.LIMITS,
-        policy: startedPolicy,
-      },
-    );
-    return new TelegramCore(telegramClient, campaignManager, startedPolicy, String(user.username || user.id));
+    const account = new AccountStatus({
+      policy: startedPolicy,
+      store,
+      limits: env.LIMITS,
+      expectedOwnerId: env.OWNER_ID,
+      ownerUsername: user.username || null,
+      ownerDisplayName: user.displayName || null,
+    });
+    return new TelegramCore(telegramClient, store, account, startedPolicy, media, String(user.username || user.id));
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     try {
-      await this.campaignManager.close();
+      this.store.close();
     } catch (error) {
-      console.error('TELEGRAM_MCP: campaign cleanup failed:', error);
+      console.error('TELEGRAM_MCP: state cleanup failed:', error);
     }
     try {
       await this.telegramClient.disconnect();
@@ -224,7 +229,7 @@ export class TelegramServer {
 
   async start() {
     this.singletonLock = SingletonLock.acquire(canonicalSessionDirectory());
-    this.core = await TelegramCore.start();
+    this.core = await TelegramCore.start(localMedia());
 
     const transport = new StdioServerTransport();
     await this.server.connect(transport);

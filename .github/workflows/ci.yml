@@ -18,6 +18,9 @@ jobs:
           - os: macos-latest
             build: build
             binary: ./dist/telegram-mcp
+          - os: ubuntu-latest
+            build: build:linux
+            binary: ./dist/telegram-mcp
           - os: windows-latest
             build: build:windows
             binary: ./dist/telegram-mcp.exe

@@ -31,8 +31,8 @@ function fakeRuntime(): DaemonRuntime {
   let closed = false;
   return {
     // Tool calls in these tests never get past the unknown-tool check, so the
-    // policy and the campaign manager are never touched.
-    campaignManager: {} as DaemonRuntime['campaignManager'],
+    // policy and the account report are never touched.
+    account: {} as DaemonRuntime['account'],
     policy: {} as DaemonRuntime['policy'],
     username: 'fake',
     close: async () => { closed = true; void closed; },
@@ -193,6 +193,9 @@ describe('shared daemon', () => {
     expect((await session.request('tools/list')).result.tools.length).toBeGreaterThan(0);
 
     await first.stop();
+    // A request written before the proxy sees the close is answered as "outcome
+    // unknown", which the next test covers. Linux reports the close a tick later.
+    await Bun.sleep(50);
     await startDaemon(socketPath, async () => fakeRuntime());
 
     // No new initialize from the agent: the proxy replays the handshake and

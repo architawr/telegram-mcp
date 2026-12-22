@@ -101,6 +101,7 @@ try {
     'messages_getHistory',
     'messages_search',
     'messages_sendText',
+    'messages_sendFile',
     'messages_clickInlineButton',
     'wait_for_reply',
   ];

@@ -1,15 +1,16 @@
 import { accountTools, handleAccountTools } from './account-tools.js';
-import { campaignTools, handleCampaignTools } from './campaign-tools.js';
 import { contactsTools, handleContactsTools } from './contacts-tools.js';
 import { dialogTools, handleDialogTools } from './dialog-tools.js';
 import { folderTools, handleFolderTools } from './folder-tools.js';
 import { handleMuteTools, muteTools } from './mute-tools.js';
+import { handleMediaTools, mediaTools } from './media-tools.js';
 import { messageTools, handleMessageTools } from './message-tools.js';
 import { waitTools, handleWaitTools } from './wait-tools.js';
 import { describeError } from '../policy/telegram-policy.js';
 import type { TelegramPolicy } from '../policy/telegram-policy.js';
+import type { MediaAccess } from '../media/media-store.js';
 import type { ReadDetail } from '../policy/types.js';
-import type { CampaignManager } from '../campaign/campaign-manager.js';
+import type { AccountStatus } from '../policy/account-status.js';
 
 export type ToolInfo = {
   name: string;
@@ -27,8 +28,17 @@ export type ToolInfo = {
   };
 };
 
+export type ToolContent = {
+  type: string;
+  /** Set on a `text` item. */
+  text?: string;
+  /** Base64, set on an `image` item together with its type. */
+  data?: string;
+  mimeType?: string;
+};
+
 export type ToolResult = {
-  content: Array<{ type: string; text: string }>;
+  content: ToolContent[];
   isError?: boolean | undefined;
 };
 
@@ -52,27 +62,28 @@ export function registerTools(): ToolInfo[] {
     ...accountTools,
     ...dialogTools,
     ...messageTools,
+    ...mediaTools,
     ...waitTools,
     ...contactsTools,
     ...folderTools,
     ...muteTools,
-    ...campaignTools,
   ];
 }
 
 export async function handleToolCall(
   name: string,
   args: any,
-  campaignManager: CampaignManager,
+  account: AccountStatus,
   policy: TelegramPolicy,
+  media?: MediaAccess,
 ): Promise<ToolResult> {
   // Route to appropriate handler based on tool name prefix
-  if (name.startsWith('campaign_')) {
-    return handleCampaignTools(name, args, campaignManager);
+  if (name === 'messages_getMedia' || name === 'messages_sendFile') {
+    return guarded(() => handleMediaTools(name, args, policy, media));
   } else if (name.startsWith('messages_')) {
     return guarded(() => handleMessageTools(name, args, policy));
   } else if (name.startsWith('telegram_')) {
-    return handleAccountTools(name, args, campaignManager);
+    return handleAccountTools(name, args, account);
   } else if (name.startsWith('dialogs_')) {
     return guarded(() => handleDialogTools(name, args, policy));
   } else if (name.startsWith('contacts_')) {

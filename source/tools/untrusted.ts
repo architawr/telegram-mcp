@@ -159,9 +159,8 @@ export interface UntrustedMessageView {
   outgoing?: boolean;
   text?: string | null;
   /**
-   * Media is never downloaded (DESIGN §11), but its presence is reported, so a
-   * first consumer that hits an xlsx answer can say so without guessing — and
-   * so the read format does not have to change when media reading is asked for.
+   * What kind of attachment the message carries. A listing never downloads it;
+   * `messages_getMedia` does, for one message at a time.
    */
   mediaType?: string | null;
   buttons?: readonly UntrustedButton[];
@@ -250,6 +249,11 @@ export function renderUntrustedUser(user: UntrustedUserView): string {
     ],
     [escapeUntrustedText(user.name)],
   );
+}
+
+/** The name of a file, chosen by whoever sent it. */
+export function renderUntrustedFile(name: string): string {
+  return renderElement('telegram-file', [['untrusted', 'true']], [escapeUntrustedText(name)]);
 }
 
 export interface UntrustedDialogView {

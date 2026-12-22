@@ -1,8 +1,8 @@
 import { tl } from '@mtcute/bun';
 
 /**
- * How an outbound Telegram request is allowed to end. Both the campaign worker
- * and `messages_sendText` classify their failures here, so "definitive" and
+ * How an outbound Telegram request is allowed to end. Every
+ * sending tool classifies its failures here, so "definitive" and
  * "ambiguous" mean exactly one thing in this runtime (DESIGN §5.3).
  */
 
@@ -17,10 +17,23 @@ const DEFINITIVE_DELIVERY_ERRORS = new Set([
   'MESSAGE_TOO_LONG',
   'YOU_BLOCKED_USER',
   'USER_BANNED_IN_CHANNEL',
+  // Telegram looked at the attachment and refused it.
+  'FILE_PARTS_INVALID',
+  'IMAGE_PROCESS_FAILED',
+  'MEDIA_CAPTION_TOO_LONG',
+  'MEDIA_EMPTY',
+  'MEDIA_INVALID',
+  'PHOTO_EXT_INVALID',
+  'PHOTO_INVALID',
+  'PHOTO_INVALID_DIMENSIONS',
+  'PHOTO_SAVE_FILE_INVALID',
+  'VOICE_MESSAGES_FORBIDDEN',
 ]);
+/** CHAT_SEND_VOICES_FORBIDDEN and its siblings, FILE_PART_3_MISSING. */
+const DEFINITIVE_DELIVERY_PATTERN = /^(?:CHAT_SEND_[A-Z]+_FORBIDDEN|FILE_PART_\S+_MISSING)$/;
 
 export function isDefinitiveDeliveryFailure(error: unknown): boolean {
-  return tl.RpcError.is(error) && DEFINITIVE_DELIVERY_ERRORS.has(error.text);
+  return tl.RpcError.is(error) && (DEFINITIVE_DELIVERY_ERRORS.has(error.text) || DEFINITIVE_DELIVERY_PATTERN.test(error.text));
 }
 
 /**

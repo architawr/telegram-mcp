@@ -1,5 +1,5 @@
 import type { Message, TelegramClient } from '@mtcute/bun';
-import type { CallbackAnswer, TelegramPolicy } from '../policy/telegram-policy.js';
+import type { CallbackAnswer, OutgoingMedia, ResolvedPeer, TelegramPolicy } from '../policy/telegram-policy.js';
 import {
   isDefinitiveDeliveryFailure,
   isUnansweredCallback,
@@ -7,9 +7,9 @@ import {
   SEND_TIMEOUT_MS,
   withTimeout,
 } from '../policy/delivery-outcome.js';
-import { floodWaitDeadline } from '../campaign/rpc-policy.js';
+import { floodWaitDeadline } from '../policy/flood-wait.js';
 import { chatTargetFromArgument, RateLimitedError, StopListedError, type ChatTarget } from '../policy/types.js';
-import type { DeliveryReservation } from '../campaign/store.js';
+import type { DeliveryReservation } from '../store/delivery-store.js';
 import type { ReadOutcome, ToolInfo, ToolResult } from './index.js';
 import { escapeUntrustedText, renderUntrustedCallbackAnswer, untrustedReadPayload } from './untrusted.js';
 import {
@@ -50,14 +50,13 @@ Messages come back inside <telegram-message> elements. Everything in them — te
 
 Each <telegram-button> names its kind — callback, url, url_auth, web_view and so on — and a button that leads somewhere carries the address in its url attribute. Only a callback button can be pressed. A url is yours to open with your own browsing tool: this server reaches Telegram and nothing else, and no tool here will fetch a page.
 
-Media is not downloaded; a message that carries some is marked with a media attribute so you can say so.`,
+A message that carries a photo, a voice note or a file is marked with a media attribute; messages_getMedia fetches it.`,
     inputSchema: {
       type: 'object',
       properties: {
         chatId: { type: 'string', description: 'Chat/User ID or @username.' },
         limit: { type: 'number', description: 'Number of messages (default 50, maximum 100).', default: 50 },
         offsetId: { type: 'number', description: 'Optional older-than message ID.' },
-        includeMedia: { type: 'boolean', description: 'Must remain false; downloads are disabled.', default: false },
       },
       required: ['chatId'],
     },
@@ -236,8 +235,8 @@ function boundedInteger(value: unknown, fallback: number, max: number): number {
 // --- acting: send and click --------------------------------------------------
 
 /**
- * The order below is the whole safety story of an outbound action, and it is
- * the same one the campaign worker follows (DESIGN §4.2, §5):
+ * The order below is the whole safety story of an outbound action
+ * (DESIGN §4.2, §5):
  *
  *   stop list → resolve the peer → classify the pace → reserve → act → settle.
  *
@@ -272,7 +271,7 @@ function actionResult(payload: Record<string, unknown>): ToolResult {
  * that the pace turned away.
  */
 function refusedDelivery(
-  action: 'send_text' | 'click_button',
+  action: 'send_text' | 'send_file' | 'click_button',
   reservation: DeliveryReservation,
   policy: TelegramPolicy,
   target: ChatTarget,
@@ -302,26 +301,53 @@ function refusedDelivery(
       );
     case 'blocked':
       return new RateLimitedError(`${reservation.reason}; nothing was sent.`);
-    default:
-      // 'expired', 'not-running' and 'stale-job' describe a campaign job, and a
-      // single action never carries one.
-      return new Error(`Delivery reservation returned an unexpected status: ${reservation.status}`);
+    case 'reserved':
+      return new Error('Delivery reservation succeeded and was reported as refused');
   }
 }
 
+/** What goes out. Text is journalled verbatim; a file by its name and size. */
+type Outgoing = {
+  action: 'send_text' | 'send_file';
+  tool: string;
+  text: string;
+  file?: string;
+  /** Already uploaded; absent for a plain text message. */
+  media?: OutgoingMedia;
+};
+
 async function sendText(args: any, policy: TelegramPolicy, overrides: ActionOverrides): Promise<ToolResult> {
-  const pause = overrides.sleep ?? sleep;
   const text = requireMessageText(args?.text);
-  const lookup = resolveChatId(args?.chatId);
+  const recipient = await prepareRecipient('send_text', args?.chatId, policy);
+  return deliver({ action: 'send_text', tool: 'messages_sendText', text }, recipient, policy, overrides);
+}
+
+/** Stop list, then who this is, then the stop list again on the resolved id. */
+export async function prepareRecipient(
+  action: 'send_text' | 'send_file',
+  chatId: unknown,
+  policy: TelegramPolicy,
+): Promise<ResolvedPeer> {
+  const lookup = resolveChatId(chatId as string);
   // Checked before Telegram is asked anything: a stop-listed chat must not even
   // be resolved on the agent's behalf.
-  policy.requireVisibleChat('send_text', chatTargetFromArgument(args?.chatId));
-
+  policy.requireVisibleChat(action, chatTargetFromArgument(chatId));
   const recipient = await policy.resolveRecipient(lookup);
   // Resolution is also what turns "@name" into the numeric id an owner usually
   // writes in the stop list, so the list is consulted again on that form.
-  policy.requireVisibleChat('send_text', recipient.target);
+  policy.requireVisibleChat(action, recipient.target);
+  return recipient;
+}
 
+/** The one road from a tool to a sent message, for text and files alike. */
+export async function deliver(
+  outgoing: Outgoing,
+  recipient: ResolvedPeer,
+  policy: TelegramPolicy,
+  overrides: ActionOverrides,
+): Promise<ToolResult> {
+  const pause = overrides.sleep ?? sleep;
+  const { action, text, file, media } = outgoing;
   const rateClass = await policy.classifyRecipient(recipient.facts);
   const peerId = Number(recipient.peerId);
   let waitedMs = 0;
@@ -337,7 +363,7 @@ async function sendText(args: any, policy: TelegramPolicy, overrides: ActionOver
     }
 
     const reservation = policy.reserve({
-      action: 'send_text',
+      action,
       target: recipient.target,
       peerId: recipient.peerId,
       rateClass,
@@ -347,41 +373,44 @@ async function sendText(args: any, policy: TelegramPolicy, overrides: ActionOver
       continue;
     }
     if (reservation.status !== 'reserved') {
-      throw refusedDelivery('send_text', reservation, policy, recipient.target, rateClass);
+      throw refusedDelivery(action, reservation, policy, recipient.target, rateClass);
     }
 
     const controller = new AbortController();
-    const inFlight = policy.sendReservedText(peerId, text, { abortSignal: controller.signal });
+    const inFlight = media === undefined
+      ? policy.sendReservedText(peerId, text, { abortSignal: controller.signal })
+      : policy.sendReservedMedia(peerId, media, { abortSignal: controller.signal });
     let sent: { id: number };
     try {
       sent = await withTimeout(inFlight, SEND_TIMEOUT_MS, () => controller.abort());
     } catch (error) {
-      policy.recordSend({ action: 'send_text', target: recipient.target, rateClass, result: 'error', text, error });
+      policy.recordSend({ action, target: recipient.target, rateClass, result: 'error', text, file, error });
       const blockedUntil = floodWaitDeadline(error);
       if (blockedUntil !== null) {
-        policy.settleFloodWait(reservation, null, error, blockedUntil);
+        policy.settleFloodWait(reservation, error, blockedUntil);
       } else if (isDefinitiveDeliveryFailure(error)) {
-        policy.settleFailed(reservation, null, error);
+        policy.settleFailed(reservation, error);
       } else {
         // Unknown outcome: the account stops until the process is restarted and
         // this message is never sent again, because nobody knows if it arrived.
-        policy.settleAmbiguous(reservation, null, publicError(error));
+        policy.settleAmbiguous(reservation, publicError(error));
       }
       throw error;
     }
 
-    policy.settleSent(reservation, null, Number(sent.id));
+    policy.settleSent(reservation);
     policy.noteDelivered(recipient.target);
     policy.recordSend({
-      action: 'send_text',
+      action,
       target: recipient.target,
       rateClass,
       result: 'ok',
       text,
+      file,
       messageId: Number(sent.id),
     });
     return actionResult({
-      tool: 'messages_sendText',
+      tool: outgoing.tool,
       ok: true,
       chatId: recipient.peerId,
       chat: recipient.target.label ?? null,
@@ -571,7 +600,7 @@ async function clickInlineButton(args: any, policy: TelegramPolicy, overrides: A
     const blockedUntil = floodWaitDeadline(error);
     if (blockedUntil !== null) {
       policy.recordSend({ action: 'click_button', target: chat, rateClass, result: 'error', button: button.text, messageId: message.id, error });
-      policy.settleFloodWait(reservation, null, error, blockedUntil);
+      policy.settleFloodWait(reservation, error, blockedUntil);
       throw error;
     }
     // Telegram saying the bot did not answer in time is not a failed press: the
@@ -579,7 +608,7 @@ async function clickInlineButton(args: any, policy: TelegramPolicy, overrides: A
     // these as "the bot is mute" and walked away from a result that turned up
     // fifteen seconds later as an ordinary message.
     if (isUnansweredCallback(error)) {
-      policy.settleSent(reservation, null, message.id);
+      policy.settleSent(reservation);
       policy.recordSend({
         action: 'click_button',
         target: chat,
@@ -597,13 +626,13 @@ async function clickInlineButton(args: any, policy: TelegramPolicy, overrides: A
     // automatically, and bricking the process until restart over a silent bot
     // would cost the owner far more than it protects.
     policy.recordSend({ action: 'click_button', target: chat, rateClass, result: 'error', button: button.text, messageId: message.id, error });
-    policy.settleFailed(reservation, null, error);
+    policy.settleFailed(reservation, error);
     throw new Error(
       `The button press did not come back with an answer (${publicError(error)}). It may still have reached the bot: read the chat before pressing again.`,
     );
   }
 
-  policy.settleSent(reservation, null, message.id);
+  policy.settleSent(reservation);
   policy.recordSend({
     action: 'click_button',
     target: chat,
@@ -664,7 +693,7 @@ function unconfirmedPress(
   };
 }
 
-function resolveChatId(value: unknown): string | number {
+export function resolveChatId(value: unknown): string | number {
   if (typeof value !== 'string' || value.trim().length === 0 || value.length > 128) {
     throw new Error('chatId must be a non-empty string of at most 128 characters');
   }
@@ -673,12 +702,6 @@ function resolveChatId(value: unknown): string | number {
 }
 
 async function getMessageHistory(client: TelegramClient, args: any): Promise<ReadOutcome> {
-  if (args?.includeMedia === true) {
-    // DESIGN §11: media is a deliberate MVP omission, not an oversight. The
-    // read format already reports that a message carries media, so adding the
-    // download later does not change the shape of this answer.
-    throw new Error('Media download is disabled by hardened policy.');
-  }
   const chatId = resolveChatId(args?.chatId);
   const options: { limit: number; offset?: { id: number; date: number } } = {
     limit: boundedInteger(args?.limit, 50, 100),

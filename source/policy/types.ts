@@ -1,5 +1,5 @@
 import type { RateClass } from '../config.js';
-import type { ActionLogResult } from '../campaign/store.js';
+import type { ActionLogResult } from '../store/delivery-store.js';
 
 /**
  * Vocabulary of the policy layer (DESIGN §4.1, §9). Everything here is data:
@@ -14,10 +14,11 @@ export type ReadActionName =
   | 'search'
   | 'wait_reply'
   | 'list_folders'
-  | 'mute_state';
+  | 'mute_state'
+  | 'read_media';
 
 /** Journalled action names for the acting half. */
-export type SendActionName = 'send_text' | 'click_button';
+export type SendActionName = 'send_text' | 'send_file' | 'click_button';
 
 /**
  * The phone check. It neither reads correspondence nor acts under the owner's
@@ -38,14 +39,11 @@ export type SettingActionName =
   | 'chat_mute'
   | 'chat_unmute';
 
-export type CampaignActionName = `campaign_${string}`;
-
 export type ActionName =
   | ReadActionName
   | SendActionName
   | LookupActionName
-  | SettingActionName
-  | CampaignActionName;
+  | SettingActionName;
 
 /**
  * How a chat is addressed. Tools know a numeric id, an @username, or both;

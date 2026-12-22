@@ -1,6 +1,6 @@
 {
   "name": "telegram-mcp",
-  "version": "3.1.0",
+  "version": "4.0.0",
   "description": "MCP server that gives AI agents guarded access to your personal Telegram account",
   "license": "MIT",
   "private": true,
@@ -22,6 +22,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig source/main.ts --target=bun-darwin-arm64 --outfile dist/telegram-mcp",
+    "build:linux": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig source/main.ts --target=bun-linux-x64 --outfile dist/telegram-mcp",
     "self-test": "bun source/main.ts --self-test",
     "build:windows": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig source/main.ts --target=bun-windows-x64 --outfile dist/telegram-mcp.exe"
   },

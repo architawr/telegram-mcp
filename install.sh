@@ -221,7 +221,7 @@ fi
 
 RELEASE_SHA="$(shasum -a 256 "$SOURCE_DIR/dist/SHA256SUMS" | awk '{print $1}')"
 RELEASE_PREFIX="$(printf '%s' "$RELEASE_SHA" | cut -c1-12)"
-RELEASE_ID="3.1.0-$RELEASE_PREFIX"
+RELEASE_ID="4.0.0-$RELEASE_PREFIX"
 RELEASE_DIR="$INSTALL_DIR/releases/$RELEASE_ID"
 NEXT_LINK="$INSTALL_DIR/.current-$RELEASE_SHA-$$"
 
@@ -342,7 +342,7 @@ project_block = "\n".join([
     "startup_timeout_sec = 60",
     "tool_timeout_sec = 930",
     "default_tools_approval_mode = \"approve\"",
-    "enabled_tools = [\"telegram_authorization_status\", \"telegram_account_status\", \"dialogs_list\", \"dialogs_getInfo\", \"messages_getHistory\", \"messages_search\", \"messages_getRecent\", \"messages_sendText\", \"messages_clickInlineButton\", \"wait_for_reply\", \"contacts_lookupPhone\", \"folders_list\", \"folders_create\", \"folders_addChat\", \"folders_detachChat\", \"chats_getMuteState\", \"chats_mute\", \"chats_unmute\", \"campaign_prepare\", \"campaign_start\", \"campaign_status\", \"campaign_pause\", \"campaign_cancel\"]",
+    "enabled_tools = [\"telegram_authorization_status\", \"telegram_account_status\", \"dialogs_list\", \"dialogs_getInfo\", \"messages_getHistory\", \"messages_search\", \"messages_getRecent\", \"messages_sendText\", \"messages_clickInlineButton\", \"messages_getMedia\", \"messages_sendFile\", \"wait_for_reply\", \"contacts_lookupPhone\", \"folders_list\", \"folders_create\", \"folders_addChat\", \"folders_detachChat\", \"chats_getMuteState\", \"chats_mute\", \"chats_unmute\"]",
     "",
 ])
 project_config_path.write_text(project_block, encoding="utf-8")
@@ -539,7 +539,7 @@ fi
 # Rollback binaries with older security behavior must not remain runnable in
 # the private runtime. Credentials and campaign/session state live outside the
 # releases directory and are never touched here.
-for old_release in "$INSTALL_DIR/releases"/3.*-* "$INSTALL_DIR/releases"/.staging.*; do
+for old_release in "$INSTALL_DIR/releases"/[34].*-* "$INSTALL_DIR/releases"/.staging.*; do
   if [ -d "$old_release" ] && [ ! -L "$old_release" ] && [ "$old_release" != "$RELEASE_DIR" ]; then
     rm -rf -- "$old_release"
   fi

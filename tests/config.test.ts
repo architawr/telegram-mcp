@@ -45,7 +45,6 @@ function validDocument(): Record<string, unknown> {
     limits: {
       soft: { minIntervalMs: 1000, dailyMax: 1000 },
       cold: { minIntervalMs: 5000, dailyMax: 30 },
-      maxCampaignRecipients: 500,
     },
     stopList: { chatIds: [], usernames: [] },
   };
@@ -115,7 +114,12 @@ test('the loaded configuration keeps the owner ID and every limit', () => {
   expect(config.ownerId).toBe('100200300');
   expect(config.limits.soft).toEqual({ minIntervalMs: 1000, dailyMax: 1000 });
   expect(config.limits.cold).toEqual({ minIntervalMs: 5000, dailyMax: 30 });
-  expect(config.limits.maxCampaignRecipients).toBe(500);
+});
+
+test('a 3.x configuration with the retired campaign limit still loads, and the limit is ignored', () => {
+  const limits = { ...(validDocument().limits as Record<string, unknown>), maxCampaignRecipients: 500 };
+  const { configPath } = installation({ limits });
+  expect(Object.keys(loadConfig(configPath).limits).sort()).toEqual(['cold', 'lookup', 'settings', 'soft']);
 });
 
 test('an installation written before the lookup class keeps working on its defaults', () => {
@@ -243,8 +247,6 @@ test('limits outside their safe range are refused', () => {
     { ...base, soft: { minIntervalMs: 0, dailyMax: 1000 } },
     { ...base, soft: { minIntervalMs: 1000, dailyMax: 0 } },
     { ...base, cold: { minIntervalMs: 5000, dailyMax: 1000000 } },
-    { ...base, maxCampaignRecipients: 5001 },
-    { ...base, maxCampaignRecipients: 1.5 },
   ];
   for (const limits of cases) {
     const { configPath } = installation({ limits });

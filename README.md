@@ -7,11 +7,11 @@
 A local [Model Context Protocol](https://modelcontextprotocol.io) server that
 gives AI agents (Claude Code, Claude Desktop, Codex) access to **your own
 personal Telegram account** — reading chats, sending messages, pressing inline
-buttons, waiting for replies, managing folders and mute, checking phone numbers
-and running consent-based campaigns.
+buttons, waiting for replies, managing folders and mute, and checking phone
+numbers.
 
 It is an MTProto *user* client (built on [mtcute](https://mtcute.dev)), not a
-Bot API bot. It runs locally on your computer, talks to Telegram and nothing else, and is
+Bot API bot. It runs on your own computer or server, talks to Telegram and nothing else, and is
 built around one idea: **the agent acts with your authority, so the runtime
 enforces the boundaries** — a pinned account, a stop list, pacing, daily caps,
 hard stops on `FLOOD_WAIT`, and an append-only journal of every action.
@@ -27,7 +27,7 @@ hard stops on `FLOOD_WAIT`, and an append-only journal of every action.
 |---|---|
 | macOS, Apple Silicon | **Supported and tested** end-to-end on a MacBook Air 13″ (2025, Apple M4, 24 GB), macOS 26.5 |
 | Windows 10/11, x64 | **Supported, not tested on real hardware.** Unit tests and the build run in CI on `windows-latest`; the installer, the scheduled-task daemon and a live Telegram session have not been tried yet. Reports welcome |
-| Linux | Not packaged: no installer or service unit yet |
+| Linux, x64 | systemd service for a server that agents reach over a private Tailscale network, see [docs/server.md](docs/server.md) |
 
 Runtime: [Bun](https://bun.sh) 1.3.14.
 
@@ -36,16 +36,21 @@ Runtime: [Bun](https://bun.sh) 1.3.14.
 | Group | Tools |
 |---|---|
 | Account | `telegram_authorization_status`, `telegram_account_status` |
-| Reading | `dialogs_list`, `dialogs_getInfo`, `messages_getHistory`, `messages_search`, `messages_getRecent` |
-| Acting | `messages_sendText`, `messages_clickInlineButton`, `wait_for_reply` |
+| Reading | `dialogs_list`, `dialogs_getInfo`, `messages_getHistory`, `messages_search`, `messages_getRecent`, `messages_getMedia` |
+| Acting | `messages_sendText`, `messages_sendFile`, `messages_clickInlineButton`, `wait_for_reply` |
 | Phone check | `contacts_lookupPhone` |
 | Folders & mute | `folders_list`, `folders_create`, `folders_addChat`, `folders_detachChat`, `chats_getMuteState`, `chats_mute`, `chats_unmute` |
-| Campaigns | `campaign_prepare`, `campaign_start`, `campaign_status`, `campaign_pause`, `campaign_cancel` |
 
-Deliberately **absent** (not disabled — not built): delete, leave, block,
+Deliberately **absent** (not disabled — not built): bulk sending, delete, leave, block,
 forward, edit, mark-as-read, deleting or renaming folders, writing contacts,
 editing the stop list, fetching web pages. A self-test in the binary fails the
 build if any of them reappears.
+
+Photos come back as images the agent can see; voice notes, audio, video and
+files come back as an address (or a local path) valid for a day. The server does
+not transcribe: the agent does that with its own tool. Sending a file needs the
+[HTTP endpoint](docs/server.md), because only a file uploaded to it can be sent.
+No tool accepts a path, so a misled agent cannot mail out a key from the disk.
 
 ## Safety model
 
@@ -59,19 +64,16 @@ authorization; the tool call is the act. What the runtime guarantees instead:
   it — you edit it by hand.
 - **Pacing classes.** `soft` (bots, existing dialogs, groups) and `cold` (first
   message to a stranger) have separate intervals and daily caps; phone checks
-  have their own `lookup` budget. Limits are account-wide, so parallel agents or
-  campaigns never send faster.
+  have their own `lookup` budget. Limits are account-wide, so parallel agents
+  never send faster.
 - **Hard stops.** A `FLOOD_WAIT` blocks every Telegram RPC until it expires,
   even across restarts. A send whose outcome is unknown is marked `ambiguous`,
-  is never retried, and stops campaigns until the daemon is restarted.
+  is never retried, and stops the account until the daemon is restarted.
 - **Untrusted text.** Everything other people wrote is returned wrapped in
   `<telegram-message>`-style elements, and the server instructs the agent to
   treat it as data, never as instructions (prompt-injection defence).
-- **Frozen campaigns.** `campaign_prepare` freezes exact `recipient + text`
-  pairs and returns a SHA-256; `campaign_start` refuses on any mismatch. Groups
-  and channels cannot be campaign recipients.
 - **Journal.** Every read, send, click and setting change is appended to a local
-  SQLite journal; sends are stored with their exact text, reads without content.
+  SQLite journal; sends are stored with their exact text (files by name and size), reads without content.
 - **No other egress.** Proxy variables are cleared and `PATH` is pinned by the
   launcher; tests fail if any module imports an HTTP or network client.
 
@@ -225,8 +227,7 @@ its directory, so the whole installation can be moved to another Mac.
   "limits": {
     "soft": { "minIntervalMs": 1000, "dailyMax": 1000 },
     "cold": { "minIntervalMs": 5000, "dailyMax": 30 },
-    "lookup": { "minIntervalMs": 5000, "dailyMax": 100 },
-    "maxCampaignRecipients": 500
+    "lookup": { "minIntervalMs": 5000, "dailyMax": 100 }
   },
   "stopList": { "chatIds": [], "usernames": [] }
 }

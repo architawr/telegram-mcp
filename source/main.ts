@@ -20,8 +20,10 @@ async function selfTest() {
   if (missingAccountTools.length > 0) {
     throw new Error(`Account tools are not advertised: ${missingAccountTools.join(', ')}`);
   }
-  if (!toolNames.includes('campaign_start')) {
-    throw new Error('Campaign start tool is missing');
+  // 4.0 removed bulk outreach; an advertised name would mean it came back.
+  const bulkTools = toolNames.filter((name) => /campaign|bulk|broadcast/i.test(name));
+  if (bulkTools.length > 0) {
+    throw new Error(`No tool may send in bulk: ${bulkTools.join(', ')}`);
   }
   // Stage 5 removed the only tool that could add to the stop list. Growing one
   // back would let an agent widen its own reach (DESIGN §11).
@@ -29,12 +31,12 @@ async function selfTest() {
   if (stopListWriters.length > 0) {
     throw new Error(`No tool may write the stop list: ${stopListWriters.join(', ')}`);
   }
-  const readTools = ['dialogs_list', 'dialogs_getInfo', 'messages_getHistory', 'messages_search', 'messages_getRecent'];
+  const readTools = ['dialogs_list', 'dialogs_getInfo', 'messages_getHistory', 'messages_search', 'messages_getRecent', 'messages_getMedia'];
   const missingReadTools = readTools.filter((name) => !toolNames.includes(name));
   if (missingReadTools.length > 0) {
     throw new Error(`Reading tools are not advertised: ${missingReadTools.join(', ')}`);
   }
-  const actionTools = ['messages_sendText', 'messages_clickInlineButton', 'wait_for_reply'];
+  const actionTools = ['messages_sendText', 'messages_sendFile', 'messages_clickInlineButton', 'wait_for_reply'];
   const missingActionTools = actionTools.filter((name) => !toolNames.includes(name));
   if (missingActionTools.length > 0) {
     throw new Error(`Acting tools are not advertised: ${missingActionTools.join(', ')}`);
@@ -106,7 +108,7 @@ async function selfTest() {
     actionTools,
     lookupTools,
     settingsTools,
-    campaignTools: toolNames.filter((name) => name.startsWith('campaign_')),
+    bulkToolsAdvertised: false,
   }, null, 2)}\n`);
 }
 
@@ -217,7 +219,7 @@ async function runDaemon() {
     const log = createWriteStream(process.argv[logFlag + 1]!, { flags: 'a', mode: 0o600 });
     console.error = (...parts: unknown[]) => { log.write(`${new Date().toISOString()} ${format(...parts)}\n`); };
   }
-  const { TelegramCore, canonicalSessionDirectory } = await import('./server/telegram-server.js');
+  const { TelegramCore, canonicalSessionDirectory, localMedia } = await import('./server/telegram-server.js');
   const { SingletonLock } = await import('./server/singleton-lock.js');
   const { createMcpServer } = await import('./server/mcp-endpoint.js');
   const { TelegramDaemon } = await import('./server/daemon.js');
@@ -233,17 +235,20 @@ async function runDaemon() {
   }
   process.on('exit', () => lock.release());
 
+  const media = localMedia(env.CONFIG.http?.publicUrl ?? null);
   const daemon = new TelegramDaemon({
     socketPath: daemonSocketPath(env.SESSION_PATH),
-    startRuntime: () => TelegramCore.start(),
-    createServer: createMcpServer,
+    startRuntime: () => TelegramCore.start(media),
+    createServer: (runtime) => createMcpServer(runtime, media.publicUrl),
   });
+  let http: { stop(): Promise<void> } | null = null;
 
   let stopping = false;
   const stop = async () => {
     if (stopping) return;
     stopping = true;
     try {
+      await http?.stop();
       await daemon.stop();
     } finally {
       lock.release();
@@ -255,6 +260,15 @@ async function runDaemon() {
 
   try {
     await daemon.start();
+    if (env.CONFIG.http) {
+      const { startHttpEndpoint } = await import('./server/http-endpoint.js');
+      http = startHttpEndpoint({
+        config: env.CONFIG.http,
+        media: media.store,
+        createServer: () => createMcpServer(() => daemon.requireRuntime(), media.publicUrl),
+      });
+      console.error(`TELEGRAM_MCP: serving ${env.CONFIG.http.publicUrl}/mcp`);
+    }
   } catch (error) {
     console.error('Failed to start daemon:', error);
     lock.release();
