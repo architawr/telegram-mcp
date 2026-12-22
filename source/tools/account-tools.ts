@@ -1,6 +1,6 @@
 import type { ToolInfo } from './index.js';
 import { describeError } from '../policy/telegram-policy.js';
-import type { CampaignManager } from '../campaign/campaign-manager.js';
+import type { AccountStatus } from '../policy/account-status.js';
 
 export const accountTools: ToolInfo[] = [
   {
@@ -20,8 +20,6 @@ This tool never returns API credentials, session keys, login codes, or 2FA data.
     },
   },
   {
-    // Renamed from campaign_security_status in stage 5: nothing it reports is
-    // about a campaign (DESIGN §6.1).
     name: 'telegram_account_status',
     description: `Report the state of the account itself: local database integrity, the delivery limits in force, how much of each daily ceiling the last 24 hours consumed, and any account-wide block or restart requirement currently standing.
 
@@ -39,7 +37,7 @@ Does not expose API credentials, session data, or message text.`,
 export async function handleAccountTools(
   name: string,
   _args: unknown,
-  manager: CampaignManager,
+  account: AccountStatus,
 ) {
   // Local state only, and no Telegram round trip: it must stay answerable
   // while the account is under a FLOOD_WAIT, which is exactly when the owner
@@ -47,7 +45,7 @@ export async function handleAccountTools(
   if (name === 'telegram_account_status') {
     try {
       return {
-        content: [{ type: 'text', text: JSON.stringify(manager.integrityStatus(), null, 2) }],
+        content: [{ type: 'text', text: JSON.stringify(account.integrityStatus(), null, 2) }],
       };
     } catch (error: any) {
       return {
@@ -66,7 +64,7 @@ export async function handleAccountTools(
       content: [
         {
           type: 'text',
-          text: JSON.stringify(await manager.authorizationStatus(), null, 2),
+          text: JSON.stringify(await account.authorizationStatus(), null, 2),
         },
       ],
     };

@@ -102,7 +102,8 @@ export class TelegramDaemon {
     void this.connectTelegram();
   }
 
-  private runtimeOrThrow(): TelegramRuntime {
+  /** The connected runtime, or a thrown reason an agent can read. */
+  requireRuntime(): TelegramRuntime {
     if (this.runtime) return this.runtime;
     if (this.lastError === null) {
       throw new RuntimeUnavailableError('Telegram MCP is still connecting to Telegram — retry in a few seconds.');
@@ -143,7 +144,7 @@ export class TelegramDaemon {
       socket.destroy();
       return;
     }
-    const server = this.options.createServer(() => this.runtimeOrThrow());
+    const server = this.options.createServer(() => this.requireRuntime());
     const session = { socket, server };
     this.sessions.add(session);
     let closed = false;

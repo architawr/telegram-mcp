@@ -1,8 +1,8 @@
 import type { ResolvedPeer, ResolvedPhone, TelegramPolicy } from '../policy/telegram-policy.js';
 import { normalizePhoneNumber } from '../policy/phone-lookup.js';
 import { RateLimitedError, StopListedError } from '../policy/types.js';
-import { floodWaitDeadline } from '../campaign/rpc-policy.js';
-import type { DeliveryReservation } from '../campaign/store.js';
+import { floodWaitDeadline } from '../policy/flood-wait.js';
+import type { DeliveryReservation } from '../store/delivery-store.js';
 import type { ToolInfo, ToolResult } from './index.js';
 import { renderUntrustedUser, untrustedReadPayload } from './untrusted.js';
 
@@ -127,7 +127,7 @@ async function lookupPhone(args: any, policy: TelegramPolicy, overrides: LookupO
       // The policy layer has already persisted the account-wide stop, as it does
       // for a flood wait seen anywhere; this settles the reserved attempt, which
       // would otherwise stay in flight and need a restart to clear.
-      policy.settleFloodWait(reservation, null, error, blockedUntil);
+      policy.settleFloodWait(reservation, error, blockedUntil);
     } else {
       // A check delivers nothing, so a failure of unknown shape leaves nothing
       // half-done. It costs its budget and stops there — unlike an ambiguous
@@ -218,8 +218,7 @@ function refusedLookup(reservation: DeliveryReservation, policy: TelegramPolicy,
     case 'blocked':
       return new RateLimitedError(`${reservation.reason}; nothing was looked up.`);
     default:
-      // 'suppressed' needs a peer, and a check has none until it answers;
-      // the campaign statuses describe a job this never carries.
+      // 'suppressed' needs a peer, and a check has none until it answers.
       return new Error(`Lookup reservation returned an unexpected status: ${reservation.status}`);
   }
 }

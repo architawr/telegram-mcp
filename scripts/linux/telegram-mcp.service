@@ -1,0 +1,45 @@
+[Unit]
+Description=Telegram MCP server (owner's account, tailnet only)
+After=network-online.target
+Wants=network-online.target
+# Nothing to serve until the owner has signed in: telegram-mcp-login
+ConditionPathExists=/opt/telegram-mcp/session/session
+
+[Service]
+Type=simple
+User=telegram-mcp
+Group=telegram-mcp
+UMask=0077
+Environment=HOME=/opt/telegram-mcp
+Environment=TELEGRAM_MCP_CONFIG=/opt/telegram-mcp/config.json
+ExecStart=/opt/telegram-mcp/bin/telegram-mcp --daemon
+Restart=on-failure
+RestartSec=10
+# Holds the HTTP socket. Closed to everybody but this user and root.
+RuntimeDirectory=telegram-mcp
+RuntimeDirectoryMode=0700
+MemoryMax=768M
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/telegram-mcp/session /opt/telegram-mcp/state
+ProtectProc=invisible
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+# AF_NETLINK: listing this machine's own addresses, to refuse local callers.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

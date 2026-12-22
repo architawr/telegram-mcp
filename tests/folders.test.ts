@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { Database } from 'bun:sqlite';
 import { tl, type TelegramClient } from '@mtcute/bun';
 import type { ConfiguredStopList, RateLimitPolicy } from '../source/config.js';
-import { CampaignStore } from '../source/campaign/store.js';
+import { DeliveryStore } from '../source/store/delivery-store.js';
 import { TelegramPolicy } from '../source/policy/telegram-policy.js';
 import { RateLimitedError, StopListedError } from '../source/policy/types.js';
 import { handleFolderTools } from '../source/tools/folder-tools.js';
@@ -160,7 +160,7 @@ function fakeClient(options: FakeOptions = {}) {
 }
 
 function fixture(options: FakeOptions & { stopList?: ConfiguredStopList; limits?: RateLimitPolicy } = {}) {
-  const store = new CampaignStore(temporaryDatabase());
+  const store = new DeliveryStore(temporaryDatabase());
   const fake = fakeClient(options);
   const clock = { at: START_OF_TEST_TIME };
   const policy = new TelegramPolicy({
@@ -194,7 +194,7 @@ function answer(result: ToolResult): Record<string, any> {
   return JSON.parse(payload(result));
 }
 
-function journal(store: CampaignStore) {
+function journal(store: DeliveryStore) {
   return store.getRecentActions(OWNER_ID).map((row) => ({
     action: row.action,
     result: row.result,
@@ -249,7 +249,7 @@ describe('the settings class in the durable schema', () => {
     legacy.close();
     chmodSync(path, 0o600);
 
-    const store = new CampaignStore(path);
+    const store = new DeliveryStore(path);
     store.appendAction({
       ownerId: OWNER_ID,
       at: 1_700_000_001_000,
@@ -266,7 +266,6 @@ describe('the settings class in the durable schema', () => {
       rateClass: 'settings',
       limits: DEFAULT_LIMITS,
       peerId: null,
-      campaign: null,
     });
     expect(reservation.status).toBe('reserved');
 

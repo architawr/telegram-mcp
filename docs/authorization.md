@@ -37,45 +37,20 @@ this build. What the runtime contributes is not consent but containment: an
 account it refuses to leave, a pace it refuses to exceed, a list of chats it
 refuses to touch, and a journal it cannot rewrite.
 
-## Campaign capability
+## Delivery
 
-Bulk outreach is bounded by one immutable campaign manifest:
+There is no bulk-sending capability: 4.0 removed campaigns. Every message is one
+`messages_sendText` call.
 
-- concrete purpose and consent basis;
-- exact resolved numeric IDs of private users and bots, none of them on the
-  owner stop list;
-- whether each recipient is a bot: a bot is always paced as an existing
-  contact, while a human's pace depends on whether a dialog exists at delivery;
-- each owner-facing CRM/list reference (or an explicit null);
-- exact final UTF-8 text for every recipient;
-- one message per recipient;
-- manifest SHA-256, maximum count, rate, consecutive-failure threshold, and
-  expiry.
-
-`campaign_prepare` freezes this data without sending. Groups and channels are
-refused there: bulk delivery into a chat serves no scenario, while a single
-`messages_sendText` to a group remains available.
-
-`campaign_start` begins the background worker. It recomputes the manifest hash
-before and after its owner check and refuses on any difference, so nothing —
-including text an agent read in between — can redirect a campaign after it was
-frozen. That check is what the removed dialog never was: the dialog protected
-the owner's attention, the hash protects the recipients. Starting also fails
-closed on a wrong account, a campaign no longer in a startable state, an active
-`FLOOD_WAIT`, or a pending restart requirement. Webpage previews are always
-disabled so mutable remote content cannot be appended to a frozen text.
-
-The capability expires, is revoked on pause/cancel, and never survives a process
-restart. Delivery reservation, stop-list membership, expiry, account-wide rate,
-one in-flight request, and rolling daily ceilings are enforced atomically in
-SQLite immediately before each attempt, and each attempt is charged to the pace
-class of its own recipient rather than of the campaign around it. Attempts are
-append-only. Any manifest change, account mismatch, stop-list match,
-daily-limit breach, `FLOOD_WAIT`, or ambiguous delivery stops or excludes work
-fail-closed. `FLOOD_WAIT` persists an account-wide not-before time and pauses
-every campaign. Library-level flood and internal-error retries are disabled so
-those outcomes cannot be hidden from the ledger; a timed-out request receives an
-abort signal and still requires a process restart before anything starts again.
+Stop-list membership, the account-wide pace, one in-flight request, and the
+rolling daily ceilings are enforced atomically in SQLite immediately before each
+attempt. Attempts are append-only. A stop-list match, a daily limit, a
+`FLOOD_WAIT` or an ambiguous delivery fails closed. `FLOOD_WAIT` persists an
+account-wide not-before time. Library-level flood and internal-error retries are
+disabled so those outcomes cannot be hidden from the ledger; a timed-out request
+receives an abort signal and still requires a process restart before anything is
+sent again. Webpage previews are always disabled, so mutable remote content
+cannot be appended to an approved text.
 
 While a persisted flood deadline is active, every new Telegram RPC is rejected
 locally, including owner-status checks, peer resolution and process startup
@@ -83,14 +58,12 @@ connectivity. `telegram_account_status` still answers, because it reads local
 state only and that is exactly when the owner needs to see how long the block
 has left to run.
 
-Restarting a paused campaign sends only its still-pending jobs. Previously
-processed jobs are never repeated.
+A database written by 3.x keeps its `campaigns` and `campaign_jobs` tables as
+history. Nothing reads or resumes them.
 
 ## Prohibited scope
 
 - unsolicited messages, purchased or scraped recipient lists;
-- groups, channels, or duplicate recipients in a campaign;
-- adding recipients or changing text after `campaign_prepare`;
 - automatic retry when Telegram may already have accepted a message;
 - bypassing Telegram restrictions, flood waits, reporting, or safety controls;
 - exposing or copying the Telegram session or API credentials.

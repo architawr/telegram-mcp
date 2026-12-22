@@ -10,8 +10,7 @@
     "soft": { "minIntervalMs": 1000, "dailyMax": 1000 },
     "cold": { "minIntervalMs": 5000, "dailyMax": 30 },
     "lookup": { "minIntervalMs": 5000, "dailyMax": 100 },
-    "settings": { "minIntervalMs": 2000, "dailyMax": 200 },
-    "maxCampaignRecipients": 500
+    "settings": { "minIntervalMs": 2000, "dailyMax": 200 }
   },
   "stopList": {
     "chatIds": [],

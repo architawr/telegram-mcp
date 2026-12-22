@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Signs the owner in to Telegram on the server: phone number, code, 2FA password.
+# Run it from a terminal: ssh -t <server> telegram-mcp-login
+# When Telegram has revoked the session (AUTH_KEY_UNREGISTERED), add --replace:
+# the old session is set aside and comes back if the new sign-in fails.
+set -euo pipefail
+[[ $EUID == 0 ]] || { echo 'Run as root.' >&2; exit 1; }
+for name in api_id api_hash; do
+  file=/opt/telegram-mcp/secrets/$name
+  [[ -s $file ]] || { echo "Missing $file (https://my.telegram.org)." >&2; exit 1; }
+  chown telegram-mcp:telegram-mcp "$file" && chmod 0600 "$file"
+done
+systemctl stop telegram-mcp
+sessions=/opt/telegram-mcp/session
+aside=
+if [[ ${1:-} == --replace && -e $sessions/session ]]; then
+  aside=$sessions/replaced-$(date +%Y%m%d-%H%M%S)
+  install -d -m 0700 -o telegram-mcp -g telegram-mcp "$aside"
+  mv "$sessions"/session "$aside"/
+  for extra in "$sessions"/session-{wal,shm}; do [[ ! -e $extra ]] || mv "$extra" "$aside"/; done
+fi
+restore() {
+  if [[ -n $aside ]]; then
+    rm -f "$sessions"/session "$sessions"/session-{wal,shm}
+    mv "$aside"/* "$sessions"/ && rmdir "$aside"
+  fi
+  systemctl start telegram-mcp
+  echo 'Sign-in did not finish; the previous session is back.' >&2
+  exit 1
+}
+trap restore INT TERM
+runuser -u telegram-mcp -- env HOME=/opt/telegram-mcp \
+  TELEGRAM_MCP_CONFIG=/opt/telegram-mcp/config.json /opt/telegram-mcp/bin/telegram-mcp --login || restore
+trap - INT TERM
+systemctl start telegram-mcp
+sleep 5
+systemctl --no-pager --lines=5 status telegram-mcp

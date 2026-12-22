@@ -6,8 +6,7 @@ import { tmpdir } from 'node:os';
 import { Database } from 'bun:sqlite';
 import { tl, type TelegramClient } from '@mtcute/bun';
 import type { ConfiguredStopList, RateLimitPolicy } from '../source/config.js';
-import { CampaignStore } from '../source/campaign/store.js';
-import { CampaignManager } from '../source/campaign/campaign-manager.js';
+import { DeliveryStore } from '../source/store/delivery-store.js';
 import { TelegramPolicy } from '../source/policy/telegram-policy.js';
 import { StopList } from '../source/policy/stop-list.js';
 import {
@@ -93,7 +92,7 @@ function policyFixture(options: {
   stopList?: ConfiguredStopList;
   now?: () => number;
 } = {}) {
-  const store = new CampaignStore(temporaryDatabase());
+  const store = new DeliveryStore(temporaryDatabase());
   const fake = fakeClient({
     ...(options.dialogs ? { dialogs: options.dialogs } : {}),
     ...(options.dialogsError ? { dialogsError: options.dialogsError } : {}),
@@ -192,7 +191,7 @@ describe('per-class limit accounting', () => {
       const reservation = reserveSend(policy, String(500_000 + index), 'cold', clock);
       expect(reservation.status).toBe('reserved');
       if (reservation.status !== 'reserved') throw new Error('Expected reservation');
-      policy.settleSent(reservation, null, 100 + index, clock);
+      policy.settleSent(reservation);
       clock += DEFAULT_LIMITS.cold.minIntervalMs;
     }
 
@@ -211,7 +210,7 @@ describe('per-class limit accounting', () => {
     const soft = reserveSend(policy, '600002', 'soft', clock);
     expect(soft.status).toBe('reserved');
     if (soft.status !== 'reserved') throw new Error('Expected reservation');
-    policy.settleSent(soft, null, 777, clock);
+    policy.settleSent(soft);
     expect(store.countAttemptedSince(since, OWNER_ID)).toBe(31);
     expect(store.countAttemptedSince(since, OWNER_ID, 'cold')).toBe(30);
   });
@@ -225,7 +224,7 @@ describe('per-class limit accounting', () => {
     for (let index = 0; index < 2; index++) {
       const reservation = reserveSend(policy, String(700_000 + index), 'soft', clock);
       if (reservation.status !== 'reserved') throw new Error('Expected reservation');
-      policy.settleSent(reservation, null, index, clock);
+      policy.settleSent(reservation);
       clock += 1000;
     }
 
@@ -241,7 +240,7 @@ describe('per-class limit accounting', () => {
 
     const cold = reserveSend(policy, '800001', 'cold', start);
     if (cold.status !== 'reserved') throw new Error('Expected reservation');
-    policy.settleSent(cold, null, 1, start);
+    policy.settleSent(cold);
 
     const tooEarly = reserveSend(policy, '800002', 'soft', start + 1000);
     expect(tooEarly.status).toBe('wait');
@@ -258,7 +257,7 @@ describe('per-class limit accounting', () => {
 
     const soft = reserveSend(policy, '810001', 'soft', start);
     if (soft.status !== 'reserved') throw new Error('Expected reservation');
-    policy.settleSent(soft, null, 1, start);
+    policy.settleSent(soft);
 
     expect(reserveSend(policy, '810002', 'soft', start + 1000).status).toBe('reserved');
   });
@@ -365,7 +364,7 @@ describe('stop list', () => {
       'contains',
     ]);
 
-    for (const file of ['account-tools.ts', 'campaign-tools.ts', 'dialog-tools.ts', 'message-tools.ts', 'wait-tools.ts']) {
+    for (const file of ['account-tools.ts', 'dialog-tools.ts', 'message-tools.ts', 'wait-tools.ts']) {
       const contents = readFileSync(join(PROJECT_DIRECTORY, 'source/tools', file), 'utf8');
       expect(contents).not.toContain('.suppress(');
       expect(contents).not.toContain('suppressed_recipients');
@@ -376,7 +375,7 @@ describe('stop list', () => {
 describe('append-only journal', () => {
   test('action_log rejects UPDATE and DELETE at the database level', () => {
     const databasePath = temporaryDatabase();
-    const store = new CampaignStore(databasePath);
+    const store = new DeliveryStore(databasePath);
     store.appendAction({
       ownerId: OWNER_ID,
       at: Date.now(),
@@ -398,7 +397,7 @@ describe('append-only journal', () => {
   });
 
   test('a press the bot never confirmed has its own result value in the schema', () => {
-    const store = new CampaignStore(temporaryDatabase());
+    const store = new DeliveryStore(temporaryDatabase());
     store.appendAction({
       ownerId: OWNER_ID,
       at: Date.now(),
@@ -440,7 +439,7 @@ describe('append-only journal', () => {
     legacy.close();
     chmodSync(path, 0o600);
 
-    const store = new CampaignStore(path);
+    const store = new DeliveryStore(path);
     store.appendAction({
       ownerId: OWNER_ID,
       at: 1_700_000_001_000,
@@ -466,7 +465,7 @@ describe('append-only journal', () => {
   });
 
   test('an unknown result value is refused by the schema', () => {
-    const store = new CampaignStore(temporaryDatabase());
+    const store = new DeliveryStore(temporaryDatabase());
     expect(() => store.appendAction({
       ownerId: OWNER_ID,
       at: Date.now(),
@@ -549,7 +548,7 @@ describe('append-only journal', () => {
     const start = 1_700_000_000_000;
     const first = reserveSend(policy, '111', 'soft', start);
     if (first.status !== 'reserved') throw new Error('Expected reservation');
-    policy.settleSent(first, null, 1, start);
+    policy.settleSent(first);
 
     expect(reserveSend(policy, '222', 'soft', start + 5000).status).toBe('daily-limit');
     const entry = store.getRecentActions(OWNER_ID)[0];
@@ -583,7 +582,7 @@ describe('upgrading a database written before stage 2', () => {
     legacy.close();
     chmodSync(databasePath, 0o600);
 
-    const store = new CampaignStore(databasePath);
+    const store = new DeliveryStore(databasePath);
     const columns = new Set(
       store['db'].query<{ name: string }, []>('PRAGMA table_info(delivery_attempts)').all().map((c) => c.name),
     );
@@ -602,7 +601,6 @@ describe('upgrading a database written before stage 2', () => {
       rateClass: 'cold',
       limits: DEFAULT_LIMITS,
       peerId: '4242',
-      campaign: null,
     });
     expect(reservation.status).toBe('reserved');
     expect(store.countAttemptedSince(0, OWNER_ID, 'cold')).toBe(1);
@@ -656,43 +654,12 @@ describe('account-wide hard stops still hold', () => {
     const reservation = reserveSend(policy, '111', 'soft', start);
     if (reservation.status !== 'reserved') throw new Error('Expected reservation');
 
-    policy.settleAmbiguous(reservation, null, new Error('network timeout after write'));
+    policy.settleAmbiguous(reservation, new Error('network timeout after write'));
 
     expect(store.getGlobalDeliveryControl(OWNER_ID).restartRequired).toBe(true);
     expect(() => policy.assertTelegramRpcAllowed()).toThrow('restart is required');
     const retry = reserveSend(policy, '111', 'soft', start + 60_000);
     expect(retry.status).toBe('blocked');
-  });
-
-  test('a campaign meeting a hard stop pauses instead of crashing its worker', async () => {
-    const store = new CampaignStore(temporaryDatabase());
-    const { client, sent } = fakeClient({ dialogs: [] });
-    const manager = new CampaignManager(client, store, {
-      expectedOwnerId: OWNER_ID,
-      ownerUsername: 'example_owner',
-      ownerDisplayName: 'Owner',
-      maxCampaignMessages: 100,
-      limits: { soft: { minIntervalMs: 100, dailyMax: 1000 }, cold: { minIntervalMs: 100, dailyMax: 30 }, lookup: { minIntervalMs: 5000, dailyMax: 100 }, settings: { minIntervalMs: 2000, dailyMax: 200 } },
-    });
-    const prepared = await manager.prepare({
-      name: 'Hard stop during classification',
-      purpose: 'Verify an account-wide stop pauses the campaign gracefully',
-      consentBasis: 'The local fake recipients consented to this unit test',
-      jobs: [
-        { chatId: '12345', text: 'First' },
-        { chatId: '12346', text: 'Must not be sent' },
-      ],
-      minIntervalMs: 1500,
-    });
-    const campaignId = prepared.campaignId as string;
-    await manager.start(campaignId);
-    await waitUntil(() => sent.length === 1);
-
-    store.applyGlobalFloodWait(OWNER_ID, 'Telegram API error 420: FLOOD_WAIT_600', Date.now() + 600_000);
-    await waitUntil(() => manager.status(campaignId).state === 'paused');
-    await waitUntil(() => manager.integrityStatus().activeWorkers === 0);
-    expect(sent).toHaveLength(1);
-    await manager.close();
   });
 
   test('a reservation is refused while another delivery is in flight', () => {
@@ -708,22 +675,21 @@ describe('account-wide hard stops still hold', () => {
   });
 });
 
-describe('single deliveries share the campaign controls', () => {
-  test('a delivery without a campaign is reserved, settled and counted', () => {
+describe('deliveries share the account-wide controls', () => {
+  test('a delivery is reserved, settled and counted', () => {
     const { policy, store } = policyFixture();
     const start = 1_700_000_000_000;
 
     const reservation = reserveSend(policy, '424243', 'cold', start);
     if (reservation.status !== 'reserved') throw new Error('Expected reservation');
-    expect(reservation.job).toBeNull();
-    policy.settleSent(reservation, null, 4471, start);
+    policy.settleSent(reservation);
 
     expect(store.countAttemptedSince(start - 1, OWNER_ID, 'cold')).toBe(1);
     expect(store.getGlobalDeliveryControl(OWNER_ID).inFlightAttemptId).toBeNull();
   });
 
-  test('a single delivery and a campaign cannot outrun each other', async () => {
-    const store = new CampaignStore(temporaryDatabase());
+  test('two deliveries cannot outrun each other', async () => {
+    const store = new DeliveryStore(temporaryDatabase());
     const { client } = fakeClient({ dialogs: [] });
     const policy = new TelegramPolicy({
       client,
@@ -742,72 +708,18 @@ describe('single deliveries share the campaign controls', () => {
       now,
     });
     if (single.status !== 'reserved') throw new Error('Expected reservation');
-    policy.settleSent(single, null, 1, now);
+    policy.settleSent(single);
 
-    // The campaign worker asks for the same account-wide interval.
-    const campaignAttempt = store.reserveDelivery({
+    // Whoever asks next waits out the same account-wide interval.
+    const nextAttempt = store.reserveDelivery({
       ownerId: OWNER_ID,
       now: now + 1000,
       rateClass: 'soft',
       limits: DEFAULT_LIMITS,
       peerId: '222',
-      campaign: null,
     });
-    expect(campaignAttempt.status).toBe('wait');
+    expect(nextAttempt.status).toBe('wait');
     store.close();
-  });
-});
-
-describe('campaign delivery goes through the policy layer', () => {
-  async function runCampaign(dialogs: FakeDialog[]) {
-    const store = new CampaignStore(temporaryDatabase());
-    const { client, sent } = fakeClient({ dialogs });
-    const manager = new CampaignManager(client, store, {
-      expectedOwnerId: OWNER_ID,
-      ownerUsername: 'example_owner',
-      ownerDisplayName: 'Owner',
-      maxCampaignMessages: 100,
-      limits: { soft: { minIntervalMs: 100, dailyMax: 1000 }, cold: { minIntervalMs: 100, dailyMax: 30 }, lookup: { minIntervalMs: 5000, dailyMax: 100 }, settings: { minIntervalMs: 2000, dailyMax: 200 } },
-    });
-    const prepared = await manager.prepare({
-      name: 'Class accounting',
-      purpose: 'Verify the campaign consumes the class its recipient belongs to',
-      consentBasis: 'The local fake recipient consented to this unit test',
-      jobs: [{ chatId: '12345', text: 'The exact approved message' }],
-    });
-    const campaignId = prepared.campaignId as string;
-    await manager.start(campaignId);
-    await waitUntil(() => manager.status(campaignId).state === 'completed');
-    const status = manager.integrityStatus();
-    const journal = store.getRecentActions(OWNER_ID);
-    await manager.close();
-    return { sent, status, journal };
-  }
-
-  test('a recipient without a dialog consumes the cold budget', async () => {
-    const { sent, status } = await runCampaign([]);
-    expect(sent).toHaveLength(1);
-    expect(status.attemptsLast24Hours).toBe(1);
-    expect(status.coldAttemptsLast24Hours).toBe(1);
-  });
-
-  test('a recipient we already talk to consumes only the account budget', async () => {
-    const { sent, status } = await runCampaign([{ id: 12345, username: 'user12345' }]);
-    expect(sent).toHaveLength(1);
-    expect(status.attemptsLast24Hours).toBe(1);
-    expect(status.coldAttemptsLast24Hours).toBe(0);
-  });
-
-  test('the campaign writes its own actions and the exact sent text into the journal', async () => {
-    const { journal } = await runCampaign([]);
-    const actions = journal.map((row) => row.action);
-    expect(actions).toContain('campaign_prepare');
-    expect(actions).toContain('campaign_start');
-
-    const send = journal.find((row) => row.action === 'campaign_send');
-    expect(send?.result).toBe('ok');
-    expect(send?.rate_class).toBe('cold');
-    expect(send?.detail).toContain('The exact approved message');
   });
 });
 
@@ -821,7 +733,7 @@ describe('no Telegram path bypasses the policy layer', () => {
     // steps of an action, so they live here rather than in a tool.
     // `resolvePhoneNumber` is stage 7's phone check: contacts.resolvePhone and
     // nothing else — no contact is imported, so no address book is touched.
-    'source/policy/telegram-policy.ts': ['getCallbackAnswer', 'getMe', 'getPeers', 'resolvePhoneNumber', 'sendText'],
+    'source/policy/telegram-policy.ts': ['getCallbackAnswer', 'getMe', 'getPeers', 'resolvePhoneNumber', 'sendMedia', 'sendText', 'uploadFile'],
     'source/policy/dialog-cache.ts': ['iterDialogs'],
     // Process bootstrap: transport lifecycle only, owner check goes through policy.
     'source/server/telegram-server.ts': ['connect', 'disconnect'],
@@ -829,9 +741,6 @@ describe('no Telegram path bypasses the policy layer', () => {
     // session file and is unreachable from MCP: no tool and no server path
     // imports it.
     'source/login.ts': ['disconnect', 'start'],
-    // Campaign preparation resolves recipients under the policy hard-stop guard
-    // it is handed as beforeRpc.
-    'source/campaign/manifest.ts': ['getPeers'],
     // Read tools: the client exists here only inside a runRead callback. The
     // two tests below are what makes that statement enforceable rather than
     // merely intended.
@@ -840,6 +749,8 @@ describe('no Telegram path bypasses the policy layer', () => {
     // wait_for_reply polls history inside a runRead callback, exactly like the
     // read tools above; the updates branch it replaced is gone (DESIGN §7).
     'source/tools/wait-tools.ts': ['getHistory'],
+    // One attachment of one message, inside a runRead callback like the rest.
+    'source/tools/media-tools.ts': ['downloadToFile', 'getMessages'],
     // Stage 8, folders and mute: the same rule as the read tools. The client
     // exists in these files only inside a `runRead` or `runSetting` callback,
     // behind the hard stops, the stop list, the `settings` budget and the
@@ -853,11 +764,6 @@ describe('no Telegram path bypasses the policy layer', () => {
   // client. Anything else handing a client across a module boundary is a way
   // around the policy layer.
   const EXPORTS_TAKING_A_CLIENT: Record<string, string[]> = {
-    // Guarded by the beforeRpc hook the campaign manager passes it.
-    'source/campaign/manifest.ts': ['buildManifest'],
-    // Holds a client only to hand it to buildManifest and to build the default
-    // policy; it makes no client call itself, which the next test asserts.
-    'source/campaign/campaign-manager.ts': ['CampaignManager'],
     // Process bootstrap: constructs the one client, hands it to the policy
     // layer and keeps it only to connect and disconnect (see the map above).
     'source/server/telegram-server.ts': ['TelegramCore'],
@@ -906,7 +812,16 @@ describe('no Telegram path bypasses the policy layer', () => {
       // daemon: both helpers take an absolute filesystem path and nothing else.
       // The test below keeps it that way.
       'source/server/local-socket.ts': ['node http/https/net/tls/dgram'],
+      // Listens, never calls out, and only on a Unix socket; see below.
+      'source/server/http-endpoint.ts': ['a listening socket'],
     });
+  });
+
+  test('the HTTP endpoint listens on a Unix socket and never on a port', () => {
+    const contents = readFileSync(join(PROJECT_DIRECTORY, 'source', 'server', 'http-endpoint.ts'), 'utf8');
+    expect(contents.match(/Bun\.serve\(/g)).toHaveLength(1);
+    expect(contents).toContain('unix: socketPath');
+    expect(contents).not.toMatch(/\b(?:hostname|port)\s*:/);
   });
 
   test('the local socket module speaks Unix domain sockets and nothing else', () => {
@@ -981,6 +896,7 @@ describe('no Telegram path bypasses the policy layer', () => {
       'handleContactsTools',
       'handleDialogTools',
       'handleFolderTools',
+      'handleMediaTools',
       'handleMessageTools',
       'handleMuteTools',
       'handleToolCall',
@@ -995,7 +911,7 @@ describe('no Telegram path bypasses the policy layer', () => {
         throw new Error(`bypassed policy: client.${String(property)}`);
       },
     }) as unknown as TelegramClient;
-    const store = new CampaignStore(temporaryDatabase());
+    const store = new DeliveryStore(temporaryDatabase());
     const policy = new TelegramPolicy({
       client: trap,
       store,
@@ -1031,7 +947,7 @@ describe('no Telegram path bypasses the policy layer', () => {
         throw new Error(`bypassed policy: client.${String(property)}`);
       },
     }) as unknown as TelegramClient;
-    const store = new CampaignStore(temporaryDatabase());
+    const store = new DeliveryStore(temporaryDatabase());
     const policy = new TelegramPolicy({
       client: trap,
       store,
@@ -1051,22 +967,17 @@ describe('no Telegram path bypasses the policy layer', () => {
     store.close();
   });
 
-  test('the campaign manager reaches Telegram only through the policy layer', () => {
-    const manager = readFileSync(join(PROJECT_DIRECTORY, 'source/campaign/campaign-manager.ts'), 'utf8');
-    expect(manager).not.toMatch(/(?:^|[^\w.])(?:this\.)?[A-Za-z_]*[Cc]lient!?\??\s*\.\s*[A-Za-z_]\w*\s*\(/);
-    expect(manager).toContain('this.policy.sendReservedText(');
-    expect(manager).toContain('this.policy.reserve(');
-  });
-
   test('no await separates the reservation from the send', () => {
-    const manager = readFileSync(join(PROJECT_DIRECTORY, 'source/campaign/campaign-manager.ts'), 'utf8');
-    const start = manager.indexOf('const reservedJob = reservation.job;');
-    const send = manager.indexOf('this.policy.sendReservedText(');
-    expect(start).toBeGreaterThan(0);
-    expect(send).toBeGreaterThan(start);
-    // `withTimeout` receives the promise the send already returned, so its own
-    // await starts after the request is out; everything else must be synchronous.
-    const between = manager.slice(start, send).replace('await withTimeout(', '');
+    const tools = readFileSync(join(PROJECT_DIRECTORY, 'source/tools/message-tools.ts'), 'utf8');
+    const refused = tools.indexOf('throw refusedDelivery(action');
+    const send = tools.indexOf('policy.sendReservedText(');
+    // A file goes out through the same expression, right after it.
+    const sendMedia = tools.indexOf('policy.sendReservedMedia(');
+    expect(refused).toBeGreaterThan(0);
+    expect(send).toBeGreaterThan(refused);
+    expect(sendMedia).toBeGreaterThan(send);
+    // The one `await` allowed is the one that waits for the send itself.
+    const between = tools.slice(refused, sendMedia).replace(/await\s+(?:withTimeout\(\s*)?(?:\([^)]*\)\s*=>\s*)?$/, '');
     expect(between).not.toContain('await');
   });
 
@@ -1087,7 +998,7 @@ describe('no Telegram path bypasses the policy layer', () => {
     for (const name of ['messages_sendText', 'messages_clickInlineButton', 'wait_for_reply']) {
       const result = await handleToolCall(name, { chatId: '424242', text: 'x', buttonIndex: 0 }, {} as never, policy);
       expect({ name, isError: result.isError === true }).toEqual({ name, isError: true });
-      expect({ name, text: result.content[0]?.text.includes('stop list') })
+      expect({ name, text: result.content[0]?.text?.includes('stop list') })
         .toEqual({ name, text: true });
     }
     expect(store.getRecentActions(OWNER_ID).filter((row) => row.result === 'blocked_by_stoplist'))

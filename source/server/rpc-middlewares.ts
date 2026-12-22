@@ -4,7 +4,7 @@ export type RpcFloodObserver = (errorCode: number, errorMessage: string) => void
 
 /**
  * Preserve mtcute's media throttle while ensuring every Telegram RPC outcome
- * is returned to our own durable campaign policy after exactly one call.
+ * is returned to our own durable delivery policy after exactly one call.
  */
 export function hardenedRpcMiddlewares(onFloodWait?: RpcFloodObserver) {
   const observeFloodWait: RpcCallMiddleware = async (context, next) => {

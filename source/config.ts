@@ -58,15 +58,23 @@ export const DEFAULT_LOOKUP_LIMITS: RateClassLimits = { minIntervalMs: 5_000, da
  */
 export const DEFAULT_SETTINGS_LIMITS: RateClassLimits = { minIntervalMs: 2_000, dailyMax: 200 };
 
-export interface ConfiguredLimits extends RateLimitPolicy {
-  maxCampaignRecipients: number;
-}
-
 export interface ConfiguredStopList {
   /** Normalized numeric chat IDs; group and channel IDs may be negative. */
   chatIds: string[];
   /** Normalized usernames: lower case, without the leading '@'. */
   usernames: string[];
+}
+
+/**
+ * Serving agents on other machines. The endpoint listens on a Unix socket only;
+ * `tailscale serve` is what puts it on the tailnet and says who is calling.
+ */
+export interface HttpConfig {
+  socketPath: string;
+  /** The address agents use, e.g. https://host.tailnet.ts.net:8443 */
+  publicUrl: string;
+  /** Tailscale logins allowed in; everybody else on the tailnet is refused. */
+  allowedLogins: string[];
 }
 
 export interface TelegramMcpConfig {
@@ -81,16 +89,20 @@ export interface TelegramMcpConfig {
     apiIdFile: string;
     apiHashFile: string;
   };
-  limits: ConfiguredLimits;
+  limits: RateLimitPolicy;
   stopList: ConfiguredStopList;
+  http: HttpConfig | null;
 }
 
 export const CONFIG_PATH_VARIABLE = 'TELEGRAM_MCP_CONFIG';
 
 const CONFIG_LABEL = 'Telegram MCP configuration';
 const MAX_CONFIG_BYTES = 1024 * 1024;
-const ROOT_KEYS = ['ownerId', 'sessionPath', 'statePath', 'secrets', 'limits', 'stopList'] as const;
+const ROOT_KEYS = ['ownerId', 'sessionPath', 'statePath', 'secrets', 'limits', 'stopList', 'http'] as const;
+const HTTP_KEYS = ['socketPath', 'publicUrl', 'allowedLogins'] as const;
 const SECRET_KEYS = ['apiIdFile', 'apiHashFile'] as const;
+// `maxCampaignRecipients` belonged to the campaigns 4.0 removed. It is accepted
+// and ignored, so that a config.json written for 3.x keeps starting.
 const LIMIT_KEYS = ['soft', 'cold', 'lookup', 'settings', 'maxCampaignRecipients'] as const;
 const RATE_CLASS_KEYS = ['minIntervalMs', 'dailyMax'] as const;
 const STOP_LIST_KEYS = ['chatIds', 'usernames'] as const;
@@ -100,8 +112,6 @@ const STOP_LIST_KEYS = ['chatIds', 'usernames'] as const;
 const MIN_INTERVAL_FLOOR_MS = 100;
 const MIN_INTERVAL_CEILING_MS = 600_000;
 const DAILY_MAX_CEILING = 100_000;
-// Preserves the previous TELEGRAM_MAX_CAMPAIGN_MESSAGES bound.
-const CAMPAIGN_RECIPIENTS_CEILING = 5_000;
 
 /**
  * The owner-protection invariant for every file this runtime trusts: a real
@@ -239,17 +249,33 @@ function parseConfig(document: unknown, resolvedPath: string): TelegramMcpConfig
       settings: limits.settings === undefined
         ? { ...DEFAULT_SETTINGS_LIMITS }
         : requireRateClass(limits.settings, 'limits.settings'),
-      maxCampaignRecipients: requireInteger(
-        limits.maxCampaignRecipients,
-        'limits.maxCampaignRecipients',
-        1,
-        CAMPAIGN_RECIPIENTS_CEILING,
-      ),
     },
     stopList: {
       chatIds: requireStopListChatIds(stopList.chatIds),
       usernames: requireStopListUsernames(stopList.usernames),
     },
+    http: root.http === undefined ? null : requireHttp(root.http, configDirectory),
+  };
+}
+
+function requireHttp(value: unknown, configDirectory: string): HttpConfig {
+  const http = requirePlainObject(value, 'http');
+  requireKnownKeys(http, HTTP_KEYS, 'http.');
+  const url = typeof http.publicUrl === 'string' && URL.canParse(http.publicUrl) ? new URL(http.publicUrl) : null;
+  if (!url || url.protocol !== 'https:' || url.origin !== http.publicUrl) {
+    throw new Error('http.publicUrl must be an https origin without a path or a trailing slash');
+  }
+  const allowedLogins = requireArray(http.allowedLogins, 'http.allowedLogins').map((entry, index) => {
+    if (typeof entry !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(entry)) {
+      throw new Error(`http.allowedLogins[${index}] must be a Tailscale login such as name@example.com`);
+    }
+    return entry.toLowerCase();
+  });
+  if (allowedLogins.length === 0) throw new Error('http.allowedLogins must name at least one login');
+  return {
+    socketPath: resolveConfiguredPath(configDirectory, http.socketPath, 'http.socketPath'),
+    publicUrl: url.origin,
+    allowedLogins,
   };
 }
 

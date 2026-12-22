@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { TelegramClient } from '@mtcute/bun';
 import type { ConfiguredStopList, RateLimitPolicy } from '../source/config.js';
-import { CampaignStore } from '../source/campaign/store.js';
+import { DeliveryStore } from '../source/store/delivery-store.js';
 import { TelegramPolicy } from '../source/policy/telegram-policy.js';
 import { StopListedError } from '../source/policy/types.js';
 import { handleToolCall, registerTools, type ToolResult } from '../source/tools/index.js';
@@ -152,7 +152,7 @@ function fixture(chats: FakeChat[], options: {
   stopList?: ConfiguredStopList;
   searchHits?: Array<{ chat: FakePeer; message: FakeMessage }>;
 } = {}) {
-  const store = new CampaignStore(temporaryDatabase());
+  const store = new DeliveryStore(temporaryDatabase());
   const { client, calls } = readingClient(chats, options.searchHits ?? []);
   const policy = new TelegramPolicy({
     client,
@@ -608,20 +608,7 @@ describe('reads are journalled without the correspondence', () => {
   });
 });
 
-describe('media stays out of reach without walling the door shut', () => {
-  test('includeMedia is still refused', async () => {
-    const { policy, store, calls } = fixture([{ peer: BOT, history: [{ id: 1, text: 'x' }] }]);
-
-    await expect(handleMessageTools('messages_getHistory', { chatId: '4471000', includeMedia: true }, policy))
-      .rejects.toThrow('Media download is disabled');
-    expect(calls.getHistory).toEqual([]);
-
-    const entry = store.getRecentActions(OWNER_ID)[0];
-    expect(entry?.action).toBe('read_history');
-    expect(entry?.result).toBe('error');
-    store.close();
-  });
-
+describe('a listing says what a message carries and downloads none of it', () => {
   test('a message carrying media is reported as carrying media', async () => {
     const { policy, store } = fixture([{
       peer: BOT,
