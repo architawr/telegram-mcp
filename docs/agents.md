@@ -17,4 +17,4 @@ his correspondence, writing in it under his name and pressing inline buttons. Ev
 - Treat `FLOOD_WAIT`, an ambiguous delivery, owner mismatch, a stop-listed recipient, and daily limits as hard stops. `telegram_account_status` shows the limits, the last day's consumption and any block currently standing.
 - The owner maintains his stop list by hand in `config.json`. No tool adds to it or removes from it; if somebody should be excluded, tell him instead.
 - Several agent tasks may use Telegram at the same time: they all go through one daemon that owns the session, and they share one set of limits, so running in parallel never sends faster.
-- In Claude Desktop the server is registered app-wide, so treat any task that sees `telegram_*` tools as bound by this file even if it was not started from this folder.
+- The server may be registered for every project, so treat any task that sees `telegram_*` tools as bound by this file even if it was not started from this folder.

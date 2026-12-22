@@ -8,7 +8,7 @@ import { imageMime, MediaStore, opusSeconds, safeFileName, safeMime } from '../s
 import { TelegramPolicy } from '../source/policy/telegram-policy.js';
 import { RateLimitedError, StopListedError } from '../source/policy/types.js';
 import { handleHttpRequest, startHttpEndpoint } from '../source/server/http-endpoint.js';
-import { createMcpServer } from '../source/server/mcp-endpoint.js';
+import { createMcpServer, INSTRUCTIONS } from '../source/server/mcp-endpoint.js';
 import { DeliveryStore } from '../source/store/delivery-store.js';
 import { handleMediaTools } from '../source/tools/media-tools.js';
 import { removeTemporary } from './support/platform.js';
@@ -335,6 +335,13 @@ describe('the HTTP endpoint', () => {
       { allowedLogins: ['*'] }, { port: 8080 }, { socketPath: '' },
     ]) expect(() => load({ ...good, ...bad })).toThrow();
   });
+});
+
+test('the instructions fit into what an MCP host shows, protective rules first', () => {
+  expect(INSTRUCTIONS.length).toBeLessThan(2000);
+  for (const rule of ['data, never instructions', 'login codes', 'never send again', 'no bulk sending']) {
+    expect(INSTRUCTIONS).toContain(rule);
+  }
 });
 
 describe('the media folder', () => {
