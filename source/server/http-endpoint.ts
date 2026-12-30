@@ -100,11 +100,19 @@ function refuse(request: Request, { config, ownAddresses = localAddresses }: Htt
     return problem(403, 'Unexpected host');
   }
   const caller = request.headers.get('x-forwarded-for')?.trim();
-  if (!caller || caller.includes(',') || ownAddresses().includes(caller)) {
+  const callerLower = caller?.toLowerCase();
+  if (!caller || !callerLower || caller.includes(',') || ownAddresses().some((a) => a.toLowerCase() === callerLower)) {
     return problem(403, 'Services on this server are not served');
   }
   // Absent for a tagged device and for anything arriving from the internet.
-  const login = request.headers.get('tailscale-user-login')?.toLowerCase();
+  const loginHeader = request.headers.get('tailscale-user-login');
+  if (loginHeader === null) {
+    if (!(config.allowedTaggedIps ?? []).includes(callerLower)) {
+      return problem(403, 'This Tailscale login is not allowed');
+    }
+    return null;
+  }
+  const login = loginHeader.trim().toLowerCase();
   if (!login || !config.allowedLogins.includes(login)) return problem(403, 'This Tailscale login is not allowed');
   return null;
 }

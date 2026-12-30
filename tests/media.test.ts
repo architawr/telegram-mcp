@@ -22,7 +22,7 @@ const LIMITS: RateLimitPolicy = {
 };
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
 const HTTP: HttpConfig = {
-  socketPath: '/unused', publicUrl: 'https://box.example.ts.net:8443', allowedLogins: ['owner@example.com'],
+  socketPath: '/unused', publicUrl: 'https://box.example.ts.net:8443', allowedLogins: ['owner@example.com'], allowedTaggedIps: ['100.96.50.13'],
 };
 
 const directories: string[] = [];
@@ -264,6 +264,24 @@ describe('the HTTP endpoint', () => {
     expect(await status({ 'tailscale-user-login': 'Owner@Example.com' })).toBe(200);
     expect(await status({ 'tailscale-user-login': 'guest@example.com' })).toBe(403);
     expect(await status({ 'tailscale-user-login': '' })).toBe(403);
+    // Tagged node without Tailscale-User-Login header
+    const noLoginStatus = async (forwardedFor: string) =>
+      (await handleHttpRequest(new Request('https://box.example.ts.net:8443/mcp', {
+        ...INITIALIZE,
+        headers: { ...MCP_HEADERS, 'x-forwarded-host': 'box.example.ts.net:8443', 'x-forwarded-for': forwardedFor },
+      }), options)).status;
+    expect(await noLoginStatus('100.96.50.13')).toBe(200);
+    expect(await noLoginStatus('100.64.0.7')).toBe(403);
+    expect(await noLoginStatus('100.64.0.1')).toBe(403);
+    // Present login header on a tagged IP still must match allowedLogins
+    expect(await status({ 'x-forwarded-for': '100.96.50.13', 'tailscale-user-login': '' })).toBe(403);
+    expect(await status({ 'x-forwarded-for': '100.96.50.13', 'tailscale-user-login': 'guest@example.com' })).toBe(403);
+    // Own address is refused even if listed in allowedTaggedIps
+    const ownTaggedOptions = endpoint(fixture(), { ...HTTP, allowedTaggedIps: ['100.64.0.1'] });
+    expect((await handleHttpRequest(new Request('https://box.example.ts.net:8443/mcp', {
+      ...INITIALIZE,
+      headers: { ...MCP_HEADERS, 'x-forwarded-host': 'box.example.ts.net:8443', 'x-forwarded-for': '100.64.0.1' },
+    }), ownTaggedOptions)).status).toBe(403);
     expect(await status({ 'x-forwarded-host': 'evil.example' })).toBe(403);
     // Another service on this very server is introduced as the owner too.
     expect(await status({ 'x-forwarded-for': '100.64.0.1' })).toBe(403);
@@ -328,11 +346,18 @@ describe('the HTTP endpoint', () => {
       return loadConfig(file).http;
     };
     const good = { socketPath: './http.sock', publicUrl: HTTP.publicUrl, allowedLogins: ['Owner@example.com'] };
-    expect(load(good)).toEqual({ ...good, socketPath: join(directory, 'http.sock'), allowedLogins: ['owner@example.com'] });
+    expect(load(good)).toEqual({ ...good, socketPath: join(directory, 'http.sock'), allowedLogins: ['owner@example.com'], allowedTaggedIps: [] });
+    expect(load({ ...good, allowedTaggedIps: ['100.96.50.13', 'FD7A:115C:A1E0::342D:320E'] })).toEqual({
+      ...good,
+      socketPath: join(directory, 'http.sock'),
+      allowedLogins: ['owner@example.com'],
+      allowedTaggedIps: ['100.96.50.13', 'fd7a:115c:a1e0::342d:320e'],
+    });
     expect(load(undefined)).toBeNull();
     for (const bad of [
       { publicUrl: 'http://box.example.ts.net' }, { publicUrl: `${HTTP.publicUrl}/` }, { allowedLogins: [] },
-      { allowedLogins: ['*'] }, { port: 8080 }, { socketPath: '' },
+      { allowedLogins: ['*'] }, { allowedTaggedIps: ['not-an-ip'] }, { allowedTaggedIps: ['100.96.50.13/32'] },
+      { allowedTaggedIps: [''] }, { allowedTaggedIps: '100.96.50.13' }, { port: 8080 }, { socketPath: '' },
     ]) expect(() => load({ ...good, ...bad })).toThrow();
   });
 });

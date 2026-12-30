@@ -75,6 +75,8 @@ export interface HttpConfig {
   publicUrl: string;
   /** Tailscale logins allowed in; everybody else on the tailnet is refused. */
   allowedLogins: string[];
+  /** Tailnet IPs of tagged nodes (no Tailscale-User-Login header) allowed in. */
+  allowedTaggedIps: string[];
 }
 
 export interface TelegramMcpConfig {
@@ -99,7 +101,7 @@ export const CONFIG_PATH_VARIABLE = 'TELEGRAM_MCP_CONFIG';
 const CONFIG_LABEL = 'Telegram MCP configuration';
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const ROOT_KEYS = ['ownerId', 'sessionPath', 'statePath', 'secrets', 'limits', 'stopList', 'http'] as const;
-const HTTP_KEYS = ['socketPath', 'publicUrl', 'allowedLogins'] as const;
+const HTTP_KEYS = ['socketPath', 'publicUrl', 'allowedLogins', 'allowedTaggedIps'] as const;
 const SECRET_KEYS = ['apiIdFile', 'apiHashFile'] as const;
 // `maxCampaignRecipients` belonged to the campaigns 4.0 removed. It is accepted
 // and ignored, so that a config.json written for 3.x keeps starting.
@@ -272,11 +274,41 @@ function requireHttp(value: unknown, configDirectory: string): HttpConfig {
     return entry.toLowerCase();
   });
   if (allowedLogins.length === 0) throw new Error('http.allowedLogins must name at least one login');
+  const allowedTaggedIps =
+    http.allowedTaggedIps === undefined
+      ? []
+      : requireArray(http.allowedTaggedIps, 'http.allowedTaggedIps').map((entry, index) => {
+          const normalized = normalizeIpAddress(entry);
+          if (!normalized) {
+            throw new Error(`http.allowedTaggedIps[${index}] must be a valid IPv4 or IPv6 address`);
+          }
+          return normalized;
+        });
   return {
     socketPath: resolveConfiguredPath(configDirectory, http.socketPath, 'http.socketPath'),
     publicUrl: url.origin,
     allowedLogins,
+    allowedTaggedIps,
   };
+}
+
+function normalizeIpAddress(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(trimmed);
+  if (ipv4) {
+    const octets = ipv4.slice(1);
+    if (octets.some((part) => (part.length > 1 && part.startsWith('0')) || Number(part) > 255)) {
+      return null;
+    }
+    return trimmed;
+  }
+  if (trimmed.includes(':') && /^[0-9a-fA-F:.]+$/.test(trimmed) && URL.canParse(`http://[${trimmed}]/`)) {
+    const host = new URL(`http://[${trimmed}]/`).hostname;
+    if (host.startsWith('[') && host.endsWith(']')) return host.slice(1, -1).toLowerCase();
+  }
+  return null;
 }
 
 function requireRateClass(value: unknown, field: string): RateClassLimits {
